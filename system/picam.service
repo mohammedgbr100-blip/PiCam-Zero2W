@@ -1,0 +1,32 @@
+[Unit]
+Description=PiCam surveillance camera (live view, recording, web control)
+After=network-online.target
+Wants=network-online.target
+# never stop retrying: a crash at boot must not leave the camera down
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# dedicated system account (install.sh creates it); data lives in /var/lib/picam
+User=picam
+Group=picam
+SupplementaryGroups=video
+UMask=0007
+# raw ARP requests for phone presence detection
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+# root pre-check: make sure libcamera loads, drop a bad page cache if not
+ExecStartPre=+/usr/local/sbin/picam-precheck
+ExecStart=/usr/bin/python3 /opt/picam/picam.py
+Environment=PYTHONUNBUFFERED=1
+Environment=LIBCAMERA_LOG_LEVELS=*:WARN
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,86 @@
+# Nothing private may enter this repository. Rules are grouped by why they exist.
+
+# ---- private working folder -------------------------------------------------------------
+# SSH helpers, diagnostic photos, test captures that show people, deploy logs, backups
+_private/
+
+# ---- camera output: anything that can show people ---------------------------------------
+*.mp4
+*.h264
+*.mjpeg
+*.mkv
+*.avi
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.webp
+*.heic
+recordings/
+snapshots/
+thumbs/
+timelapse/
+timelapse_frames/
+reports/
+
+# ---- runtime data and logs (written by PiCam into data_dir) ------------------------------
+settings.json
+state.json
+features.json
+pending.json
+report_state.json
+intel_state.json
+evidence.log
+evidence_locks.json
+eventlog.jsonl
+events.jsonl
+*.jsonl
+*.log
+
+# ---- real configuration and secrets (config.example.json is the template to commit) -----
+config.json
+*config*.json
+!config.example.json
+!/config.example.json
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+id_rsa*
+id_ed25519*
+known_hosts
+authorized_keys
+
+# ---- SSH and remote helpers (they live in _private/) -------------------------------------
+askpass*
+*.ps1
+*.bat
+
+# ---- backups and archives -----------------------------------------------------------------
+*.bak
+*.bak-*
+*.orig
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*backup*/
+
+# ---- Python, editors, operating systems ---------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Claude Code session data -------------------------------------------------------------
+.claude/

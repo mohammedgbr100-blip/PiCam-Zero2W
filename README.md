@@ -1,0 +1,166 @@
+# PiCam-Zero2W
+
+A self-hosted surveillance camera for the Raspberry Pi, with a full-screen "mission control"
+web interface. One Python service, no cloud, no database, no build step.
+
+Built and tested on a **Raspberry Pi Zero 2 W** with the **OV5647 camera (Pi Camera v1)**,
+Raspberry Pi OS 13 (trixie), Picamera2 0.3.
+
+[العربية](README.ar.md)
+
+## Features
+
+**Video**
+- Live view in the browser (hardware MJPEG) and recording to MP4 (hardware H.264)
+- Recording modes: off, motion (with 5 s pre-roll), continuous (10-minute segments)
+- Six sensor modes, from 640x480 at 40 fps to 1600x1200 read from the full 5 MP sensor
+  (100 % of the field of view, no crop); each mode states how much of the sensor it uses
+- Quality levels, HQ live preview, 5 MP still photos (2592x1944), rotation 0/90/180/270, mirror
+- SNAP and alert photos at full video size from the recording stream, with correct colour range
+- RAW view: the live picture with no filters or overlays
+- Imaging panel: manual or auto exposure, slow shutter for low light (up to 3 s),
+  white balance, 50/60 Hz anti-flicker, tone, profiles (DAY, STARLIGHT, ACTION, INDOOR)
+- Sensor zoom up to 6x with click-to-aim, live sensor readback (shutter, gain, lux, colour temperature)
+
+**Detection**
+- Motion detection with editable zones (16x12 grid drawn on the picture)
+- Tripwires: draw a line on the picture, count crossings IN and OUT
+- Tamper alerts: camera moved, lens covered, sudden darkness
+- Loitering alert, lights on/off log, daily motion heatmap
+- Event index with region search: draw a box, get every event that passed through it
+
+**Evidence and alerts**
+- Every clip and photo is SHA-256 hashed into an append-only hash chain; edits or deletions show up
+- Evidence lock: locked files are skipped by retention and cannot be deleted
+- Telegram: photo on motion, clip upload, daily report; queued and retried while offline
+- Automatic arming by daily schedule or when no known phone is on the Wi-Fi
+- Daily timelapse
+
+**Running unattended**
+- Retention by age, total size and free space
+- Thermal governor (lowers fps when hot), self-heal watchdog, power/clock/disk health alerts
+- Clips interrupted by a crash or power cut are finished on the next start
+
+## Hardware and software
+
+| Needed | Tested with |
+|---|---|
+| Raspberry Pi with a CSI camera | Pi Zero 2 W, OV5647 (Pi Camera v1) |
+| Raspberry Pi OS with libcamera | Raspberry Pi OS 13 (trixie), 32-bit |
+| Python 3.11+ | 3.13 |
+| Packages | `python3-picamera2 python3-numpy python3-pil python3-piexif ffmpeg curl` |
+
+A good 5 V power supply matters: at 1080p30 the Zero 2 W draws close to its limit.
+Other camera modules should work, but [optics.py](app/optics.py) holds sensor modes measured
+on the OV5647. See [docs/CAMERA-NOTES.md](docs/CAMERA-NOTES.md) before changing it.
+
+## Install
+
+On the Pi, first check that the camera is detected (nothing else may be using it):
+
+```bash
+rpicam-hello --list-cameras
+```
+
+Install the packages (`python3-picamera2` also brings PyAV, libcamera, numpy and PIL):
+
+```bash
+sudo apt install python3-picamera2 python3-piexif ffmpeg curl
+```
+
+Get the code:
+
+```bash
+git clone https://github.com/mohammedgbr100-blip/PiCam-Zero2W.git && cd PiCam-Zero2W
+```
+
+```bash
+sudo ./install.sh
+```
+
+The first run creates the `picam` service account, `/etc/picam/config.json` and
+`/var/lib/picam`, starts the service, and prints the web login once (user `admin` and a random
+password; change it with `sudo picamctl passwd`). Open `http://<pi-address>:9000/` in a browser
+on the same network. `hostname -I` on the Pi shows its address.
+
+To update later: `git pull` and `sudo ./install.sh` again. Your config, settings and recordings stay.
+
+To remove PiCam (recordings in `/var/lib/picam` are kept unless you delete them yourself):
+
+```bash
+sudo systemctl disable --now picam && sudo rm -rf /opt/picam /etc/systemd/system/picam.service /usr/local/bin/picamctl /usr/local/sbin/picam-precheck
+```
+
+## Daily use
+
+The web page does everything. From the Pi's command line:
+
+```bash
+picamctl status
+```
+
+| Command | Does |
+|---|---|
+| `sudo picamctl on` / `off` | camera on / off |
+| `sudo picamctl mode motion` | recording mode: `off`, `motion`, `continuous` |
+| `sudo picamctl snapshot` / `still` | photo / full 5 MP photo |
+| `sudo picamctl zoom 2.5` / `zoom reset` | sensor zoom |
+| `sudo picamctl passwd` | change the web password |
+| `sudo picamctl config KEY VALUE` | change a config key and restart |
+
+Service logs: `journalctl -u picam -f`
+
+## Repository layout
+
+```
+app/                 the program, copied to /opt/picam
+  picam.py           main service: camera, recording, HTTP server and API
+  optics.py          sensor modes, presets, imaging controls, zoom maths
+  intel.py           tripwires, tamper, loitering, heatmap, event index, daily report
+  evidence.py        SHA-256 hash chain and evidence locks
+  tg.py              Telegram client with an offline queue
+  automation.py      arming by schedule and phone presence
+  timelapse.py       daily timelapse
+  frames.py          YUV to RGB for full-size photos, colour-range fix for preview pictures
+  index.html         the web page
+  static/            hud.js, hud2.js (page logic), hud.css, fonts
+system/              picam.service (systemd), picamctl (CLI), picam-precheck
+tests/               unit tests, HTTP tests on a staging copy, live camera checks,
+                     sensor and load probes (see tests/README.md)
+dev/                 helpers for testing on a real Pi (authenticated API calls, login proxy)
+config.example.json  starting point for /etc/picam/config.json
+docs/                architecture, API, configuration, camera notes, troubleshooting
+install.sh           installer and updater
+```
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the parts fit together, threads, data files
+- [docs/API.md](docs/API.md): every HTTP endpoint and who may call it
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every config key
+- [docs/CAMERA-NOTES.md](docs/CAMERA-NOTES.md): sensor quirks and measured numbers (read before touching rotation)
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): common problems
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to change the code and test it
+- [CHANGELOG.md](CHANGELOG.md): versions
+
+## Security
+
+- The web page, stream, photos and files always need the login.
+- Programs on the Pi itself may read status without logging in (`localhost_read`).
+- Other programs can get scoped API tokens that never reach images or files.
+- Logins are locked for 5 minutes after 8 wrong passwords; cross-site requests are refused.
+- The connection is plain HTTP. Keep the camera on your own network or behind a VPN;
+  do not forward port 9000 to the internet.
+
+See [SECURITY.md](SECURITY.md) to report a problem.
+
+## Privacy
+
+Recordings, photos and logs stay on the Pi. If you enable Telegram alerts, photos and motion
+clips are sent to Telegram's servers and to the chat you link. Recording people may be
+regulated where you live (signs, consent, retention limits); check the rules before you
+point the camera at shared or public spaces.
+
+## License
+
+[MIT](LICENSE). Bundled fonts: SIL Open Font License, see [app/static/fonts/LICENSE.txt](app/static/fonts/LICENSE.txt).

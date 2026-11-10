@@ -1,0 +1,25 @@
+#!/bin/bash
+# Runs as root before PiCam starts (ExecStartPre=+ in picam.service).
+#
+# Why: an ageing SD card can return wrong data on a single read. That bad page then
+# stays in the kernel's page cache, and every later start of the camera stack crashes
+# while loading libcamera (SIGILL / SIGSEGV), even though the file on the card is fine.
+# Dropping the cache forces a fresh read from the card.
+#
+# What: try to import libcamera as the service user; on failure drop the cache and
+# retry, at most 3 times. It always exits 0 so PiCam still starts (and logs the error).
+SVC_USER=$(systemctl show -p User --value picam 2>/dev/null)
+SVC_USER=${SVC_USER:-picam}
+id "$SVC_USER" >/dev/null 2>&1 || exit 0
+for i in 1 2 3; do
+    if timeout 30 runuser -u "$SVC_USER" -- python3 -c 'import libcamera' >/dev/null 2>&1; then
+        [ "$i" -gt 1 ] && logger -t picam-precheck "libcamera loads after cache drop (try $i)"
+        exit 0
+    fi
+    logger -t picam-precheck "libcamera failed to load (try $i); dropping page cache"
+    sync
+    echo 3 > /proc/sys/vm/drop_caches
+    sleep 2
+done
+logger -t picam-precheck "libcamera still fails after 3 cache drops; starting PiCam anyway"
+exit 0

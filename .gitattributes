@@ -1,0 +1,5 @@
+# Everything runs on Linux: keep LF line endings even when edited on Windows.
+* text=auto eol=lf
+*.woff2 binary
+*.jpg binary
+*.png binary

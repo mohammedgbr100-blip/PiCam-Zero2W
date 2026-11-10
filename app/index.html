@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#030605">
+<title>CAM-01 // SURVEILLANCE NODE</title>
+<link rel="preload" href="/static/fonts/ShareTechMono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/fonts/JetBrainsMono-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/hud.css?v=__V__">
+</head>
+<body class="fx-hi">
+
+<!-- Night-vision gain stages: luminance -> shadow-lifting gamma (digital image intensifier) -> phosphor tint.
+     Runs on the viewer's GPU/CPU only; the Pi streams the untouched image. -->
+<svg class="defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <!-- Levels: the preview is limited-range video (16-235) read by the browser as full range.
+         Stretch it back: out = (in - 16/255) * 255/219. Same LEVELS table as app/frames.py. -->
+    <filter id="lv" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR type="linear" slope="1.1644" intercept="-0.0731"/>
+        <feFuncG type="linear" slope="1.1644" intercept="-0.0731"/>
+        <feFuncB type="linear" slope="1.1644" intercept="-0.0731"/>
+      </feComponentTransfer>
+    </filter>
+    <filter id="nv-1" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.30 0.59 0.11 0 0  0.30 0.59 0.11 0 0  0.30 0.59 0.11 0 0  0 0 0 1 0"/>
+      <feComponentTransfer>
+        <feFuncR type="gamma" amplitude="1.10" exponent="0.62" offset="0.02"/>
+        <feFuncG type="gamma" amplitude="1.10" exponent="0.62" offset="0.02"/>
+        <feFuncB type="gamma" amplitude="1.10" exponent="0.62" offset="0.02"/>
+      </feComponentTransfer>
+      <feColorMatrix type="matrix" values="0.28 0 0 0 0  0 1 0 0 0.01  0 0 0.42 0 0  0 0 0 1 0"/>
+    </filter>
+    <filter id="nv-2" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.30 0.59 0.11 0 0  0.30 0.59 0.11 0 0  0.30 0.59 0.11 0 0  0 0 0 1 0"/>
+      <feComponentTransfer>
+        <feFuncR type="gamma" amplitude="1.22" exponent="0.46" offset="0.03"/>
+        <feFuncG type="gamma" amplitude="1.22" exponent="0.46" offset="0.03"/>
+        <feFuncB type="gamma" amplitude="1.22" exponent="0.46" offset="0.03"/>
+      </feComponentTransfer>
+      <feColorMatrix type="matrix" values="0.28 0 0 0 0  0 1 0 0 0.01  0 0 0.42 0 0  0 0 0 1 0"/>
+    </filter>
+    <filter id="nv-3" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.30 0.59 0.11 0 0  0.30 0.59 0.11 0 0  0.30 0.59 0.11 0 0  0 0 0 1 0"/>
+      <feComponentTransfer>
+        <feFuncR type="gamma" amplitude="1.38" exponent="0.34" offset="0.04"/>
+        <feFuncG type="gamma" amplitude="1.38" exponent="0.34" offset="0.04"/>
+        <feFuncB type="gamma" amplitude="1.38" exponent="0.34" offset="0.04"/>
+      </feComponentTransfer>
+      <feColorMatrix type="matrix" values="0.28 0 0 0 0  0 1 0 0 0.01  0 0 0.42 0 0  0 0 0 1 0"/>
+    </filter>
+  </defs>
+</svg>
+
+<header class="topbar" id="topbar">
+  <div class="tb-id"><b>CAM-01</b><span class="sep">//</span><span id="t-host">NODE</span></div>
+  <div class="tb-rec" id="t-rec" data-state="idle"><i class="recdot"></i><span class="lbl">REC</span><span class="num" id="t-rectime">--:--:--.---</span></div>
+  <div class="tb-cell"><span class="k">NODE</span><span class="num" id="t-node">---</span></div>
+  <div class="tb-cell"><span class="k">LINK</span><span class="bars" id="t-bars"><i></i><i></i><i></i><i></i></span><span class="num" id="t-dbm">---</span></div>
+  <div class="tb-cell"><span class="k">CPU</span><span class="num" id="t-temp">--.-&deg;C</span></div>
+  <div class="tb-cell"><span class="k">LOAD</span><span class="num" id="t-load">-.--</span></div>
+  <div class="tb-cell"><span class="k">FPS</span><span class="num" id="t-fps">--.-</span></div>
+  <div class="tb-cell tb-alert" id="t-pwr" hidden><span class="k">PWR</span><span class="num">LOW</span></div>
+  <div class="tb-cell tb-alert" id="t-gov" hidden><span class="k">THERMAL</span><span class="num" id="t-govv">--</span></div>
+  <div class="tb-cell tb-clock"><span class="k">LT</span><span class="num" id="t-clock">--:--:--.---</span><span class="warn" id="t-sync" hidden title="The node clock is not synchronised yet">UNSYNC</span></div>
+  <div class="tb-cell tb-feed"><span class="k">FEED</span><span class="num" id="t-feed">INIT</span></div>
+</header>
+
+<main class="deck">
+  <section class="primary" aria-label="Live feed">
+    <div class="viewport" id="viewport">
+      <div class="stage" id="stage">
+        <canvas id="heat" class="heat" width="32" height="24" hidden></canvas>
+        <canvas id="zcanvas" width="320" height="240"></canvas>
+        <svg class="wires" id="wires" aria-hidden="true"></svg>
+        <svg class="edit" id="edit" hidden></svg>
+      </div>
+      <div class="fx fx-scan" aria-hidden="true"></div>
+      <div class="fx fx-vig" aria-hidden="true"></div>
+      <div class="fx fx-grain" id="grain" aria-hidden="true"></div>
+      <svg class="hud" id="hud" aria-hidden="true"></svg>
+      <svg class="trk" id="trk" aria-hidden="true"></svg>
+      <div class="tag" id="ttag" hidden></div>
+      <div class="nosig" id="nosig"><b>NO SIGNAL</b><span id="nosig-sub">CAM OFFLINE</span></div>
+      <div class="vbanner" id="v-banner" hidden></div>
+      <div class="vlabel vl-bl num" id="v-label">CAM-01</div>
+      <div class="vlabel vl-br num" id="v-mode">VIEW NORM</div>
+      <div class="vlabel vl-tr num" id="v-rec" hidden>&#9679; REC</div>
+      <div class="vlabel vl-tl num" id="v-zoom" hidden>Z 1.0X</div>
+    </div>
+
+    <div class="zonebar" id="zonebar" hidden>
+      <span class="warn">ZONE EDIT // RED CELLS ARE IGNORED. TAP OR DRAG TO TOGGLE.</span>
+      <div class="row">
+        <button class="btn" id="z-all">WATCH ALL</button>
+        <button class="btn" id="z-none">IGNORE ALL</button>
+        <button class="btn btn-pri" id="z-save">SAVE ZONES</button>
+        <button class="btn" id="z-cancel">CANCEL</button>
+      </div>
+    </div>
+    <div class="zonebar" id="editbar" hidden>
+      <span class="warn" id="editbar-text">---</span>
+      <div class="row"><button class="btn" id="edit-cancel">CANCEL</button></div>
+    </div>
+
+    <div class="controls">
+      <div class="cgroup">
+        <span class="clabel">CAM</span>
+        <button class="btn btn-pri" id="b-power" disabled>----</button>
+        <button class="btn" id="b-snap" disabled>SNAP</button>
+        <button class="btn" id="b-still" disabled title="Full-resolution photo. Video pauses for a few seconds.">5MP</button>
+      </div>
+      <div class="cgroup">
+        <span class="clabel">REC MODE</span>
+        <div class="seg" id="modes">
+          <button data-mode="off">OFF</button><button data-mode="motion">MOTION</button><button data-mode="continuous">CONT</button>
+        </div>
+      </div>
+      <div class="cgroup">
+        <span class="clabel">ZOOM</span>
+        <button class="btn" id="b-zout" disabled>&minus;</button>
+        <button class="btn num" id="b-zreset" disabled>1.00X</button>
+        <button class="btn" id="b-zin" disabled>+</button>
+        <button class="btn tog" id="b-aim" disabled title="Click the picture to centre the zoomed view there">AIM</button>
+      </div>
+      <div class="cgroup">
+        <span class="clabel">VIEW</span>
+        <div class="seg" id="views">
+          <button data-view="norm">NORM</button><button data-view="nv">NV</button><button data-view="mono">MONO</button>
+        </div>
+        <div class="seg seg-gain" id="gains" title="Night-vision gain">
+          <button data-gain="1">G1</button><button data-gain="2">G2</button><button data-gain="3">G3</button>
+        </div>
+        <button class="btn tog" id="b-raw" title="The live stream exactly as the camera sends it: no filters, no overlays">RAW</button>
+        <a class="btn" id="b-src" href="/stream.mjpg" target="_blank" rel="noopener" title="Open the bare stream in a new tab">SRC</a>
+      </div>
+      <div class="cgroup">
+        <span class="clabel">OVERLAY</span>
+        <button class="btn tog" id="b-grid">GRID</button>
+        <button class="btn tog" id="b-zonesv">ZONES</button>
+        <button class="btn tog" id="b-wires">WIRES</button>
+        <button class="btn tog" id="b-heat" title="Where motion happened today">HEAT</button>
+        <button class="btn tog" id="b-trail" title="Path of the moving target">TRAIL</button>
+        <button class="btn tog" id="b-track" title="This screen follows the moving target (viewer side only)">TRACK</button>
+        <button class="btn tog" id="b-fx">FX HI</button>
+      </div>
+    </div>
+    <div class="msg" id="msg" role="status"></div>
+  </section>
+
+  <aside class="rail">
+    <section class="pane brk">
+      <h2>TELEMETRY</h2>
+      <dl class="kv" id="tele">
+        <dt>STATE</dt><dd id="k-state">---</dd>
+        <dt>MODE</dt><dd id="k-mode">---</dd>
+        <dt>OPTICS</dt><dd id="k-res">---</dd>
+        <dt>READOUT</dt><dd id="k-sensor">---</dd>
+        <dt>BITRATE</dt><dd id="k-bit">---</dd>
+        <dt>ROT/MIR</dt><dd id="k-rot">---</dd>
+        <dt>ZONES</dt><dd id="k-zones">---</dd>
+        <dt>STORE</dt><dd id="k-store">---</dd>
+        <dt>DISK FREE</dt><dd id="k-disk">---</dd>
+        <dt>MEM FREE</dt><dd id="k-mem">---</dd>
+        <dt>UPTIME</dt><dd id="k-up">---</dd>
+        <dt>LAST MOT</dt><dd id="k-last">---</dd>
+        <dt>AUD</dt><dd class="dim">N/C</dd>
+      </dl>
+    </section>
+    <section class="pane brk">
+      <h2>SENSOR <span class="sub">LIVE READBACK</span></h2>
+      <dl class="kv" id="sens">
+        <dt>SHUTTER</dt><dd id="n-exp">---</dd>
+        <dt>GAIN</dt><dd id="n-gain">---</dd>
+        <dt>LIGHT</dt><dd id="n-lux">---</dd>
+        <dt>COLOUR T</dt><dd id="n-cct">---</dd>
+        <dt>FOCUS</dt><dd id="n-focus">---</dd>
+        <dt>SCENE</dt><dd id="n-scene">---</dd>
+        <dt>SENTINEL</dt><dd id="n-tamper">---</dd>
+      </dl>
+    </section>
+    <section class="pane brk">
+      <h2>SIGNAL <span class="sub">MOTION ENERGY // 40 S</span></h2>
+      <canvas id="sig" class="sig" width="288" height="96"></canvas>
+      <div class="sigfoot num"><span id="s-lvl">LVL --.--%</span><span id="s-trig">TRIG --.--%</span><span class="dim">AUD: N/C</span></div>
+    </section>
+    <section class="pane brk pane-log">
+      <h2>EVENT LOG</h2>
+      <ol class="log num" id="log"><li class="dim">AWAITING TELEMETRY</li></ol>
+    </section>
+  </aside>
+</main>
+
+<section class="band brk">
+  <h2>TAPE <span class="sub" id="tape-sub">TODAY</span></h2>
+  <div class="tape" id="tape"><div class="tape-track" id="tape-track"></div><div class="tape-now" id="tape-now"></div></div>
+  <div class="tape-scale num"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+</section>
+
+<section class="band brk">
+  <h2>ARCHIVE</h2>
+  <div class="tabs" id="tabs">
+    <button data-tab="rec" class="on">REC</button><button data-tab="ev">EVENTS</button><button data-tab="tl">TIMELAPSE</button><button data-tab="stills">STILLS</button>
+  </div>
+  <div class="tabpane" id="tab-rec">
+    <table class="tbl num"><thead><tr><th></th><th>DATE</th><th>TIME</th><th>TYPE</th><th>DUR</th><th>SIZE</th><th>SEAL</th><th></th></tr></thead><tbody id="recs"></tbody></table>
+    <button class="btn more" id="recmore" hidden>LOAD MORE</button>
+  </div>
+  <div class="tabpane" id="tab-ev" hidden>
+    <div class="row evbar">
+      <div class="seg" id="ev-range"><button data-h="24" class="on">24 H</button><button data-h="72">3 D</button><button data-h="168">7 D</button><button data-h="720">30 D</button></div>
+      <button class="btn" id="ev-region">SEARCH A REGION</button>
+      <button class="btn" id="ev-clear" hidden>CLEAR REGION</button>
+      <label class="check"><input type="checkbox" id="ev-objects"> HIDE LIGHT CHANGES</label>
+      <span class="num dim" id="ev-count"></span>
+    </div>
+    <div class="events" id="events"></div>
+  </div>
+  <div class="tabpane" id="tab-tl" hidden>
+    <table class="tbl num"><thead><tr><th>DAY</th><th>SIZE</th><th></th></tr></thead><tbody id="tls"></tbody></table>
+  </div>
+  <div class="tabpane" id="tab-stills" hidden><div class="stills" id="stills"></div></div>
+</section>
+
+<section class="band brk modules">
+  <h2>MODULES</h2>
+
+  <details class="mod" id="sec-optics">
+    <summary><span>OPTICS // SENSOR MODE, FPS, QUALITY, ORIENTATION</span><span class="sub" id="o-sub">---</span></summary>
+    <div class="form">
+      <label class="field">SENSOR MODE <select id="s-res"></select></label>
+      <label class="field">FRAME RATE <select id="s-fps"></select></label>
+      <label class="field">QUALITY
+        <select id="s-quality">
+          <option value="standard">STANDARD</option><option value="high">HIGH</option><option value="max">MAX BITRATE</option><option value="ultra">ULTRA BITRATE</option>
+        </select>
+      </label>
+      <label class="field">LIVE PREVIEW
+        <select id="s-preview">
+          <option value="standard">STANDARD // 640 WIDE, LIGHT ON WI-FI</option><option value="hq">HQ // 960 WIDE, SHARPER</option>
+        </select>
+      </label>
+      <label class="field">ROTATION
+        <select id="s-rot">
+          <option value="0">0&deg;</option><option value="90">90&deg; CW</option>
+          <option value="180">180&deg;</option><option value="270">90&deg; CCW</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="s-mirror"> MIRROR</label>
+    </div>
+    <div class="row"><button class="btn btn-pri" id="s-save">APPLY</button></div>
+    <p class="note num" id="s-note">APPLY restarts the camera for a few seconds and closes the running recording.</p>
+    <p class="note">FULL VIEW modes use 100% of the sensor. TELE reads only the centre (41%); WIDE cuts the top and bottom (75%).
+      1600x1200 MAX and 1440x1080 HQ read all 5 megapixels and scale them down: the sharpest full-view video, at up to 15 fps.
+      1600x1200 is the largest full-view size the video encoder accepts; the 5MP button saves the full 2592x1944 frame.
+      The live preview is a separate, smaller stream: recordings and SNAP photos are taken at the full video size.
+      At high frame rates a thermal governor lowers the rate while the CPU is hot.</p>
+  </details>
+
+  <details class="mod" id="sec-img">
+    <summary><span>IMAGING // EXPOSURE, LOW LIGHT, COLOUR</span><span class="sub" id="i-sub">---</span></summary>
+    <div class="status num" id="i-status">---</div>
+    <h3>PROFILES</h3>
+    <div class="row" id="i-presets"></div>
+    <h3>EXPOSURE</h3>
+    <div class="form">
+      <label class="field">MODE <select id="i-exposure"><option value="auto">AUTO</option><option value="manual">MANUAL</option></select></label>
+      <label class="field">LOW LIGHT // SLOW SHUTTER <select id="i-lowlight"></select></label>
+      <label class="field">AE PROFILE <select id="i-ae_mode"><option value="normal">NORMAL</option><option value="short">SHORT // FREEZE MOTION</option><option value="long">LONG</option></select></label>
+      <label class="field">METERING <select id="i-metering"><option value="centre">CENTRE</option><option value="spot">SPOT</option><option value="matrix">MATRIX</option></select></label>
+      <label class="field">ANTI-FLICKER <select id="i-flicker"><option value="off">OFF</option><option value="50">50 HZ MAINS</option><option value="60">60 HZ MAINS</option></select></label>
+      <label class="field">EV COMPENSATION <span class="rv num" id="i-ev-v"></span><input type="range" id="i-ev"></label>
+      <label class="field">SHUTTER (MANUAL) <select id="i-shutter_us"></select></label>
+      <label class="field">GAIN (MANUAL) <span class="rv num" id="i-gain-v"></span><input type="range" id="i-gain"></label>
+    </div>
+    <h3>COLOUR + TONE</h3>
+    <div class="form">
+      <label class="field">WHITE BALANCE <select id="i-awb"></select></label>
+      <label class="field">RED GAIN (MANUAL) <span class="rv num" id="i-awb_r-v"></span><input type="range" id="i-awb_r"></label>
+      <label class="field">BLUE GAIN (MANUAL) <span class="rv num" id="i-awb_b-v"></span><input type="range" id="i-awb_b"></label>
+      <label class="field">BRIGHTNESS <span class="rv num" id="i-brightness-v"></span><input type="range" id="i-brightness"></label>
+      <label class="field">CONTRAST <span class="rv num" id="i-contrast-v"></span><input type="range" id="i-contrast"></label>
+      <label class="field">SATURATION <span class="rv num" id="i-saturation-v"></span><input type="range" id="i-saturation"></label>
+      <label class="field">SHARPNESS <span class="rv num" id="i-sharpness-v"></span><input type="range" id="i-sharpness"></label>
+      <label class="field">DENOISE <select id="i-denoise"><option value="off">OFF</option><option value="fast">FAST</option><option value="hq">HIGH QUALITY</option></select></label>
+    </div>
+    <p class="note">Changes apply live, without restarting the camera, and are part of every recording.
+      LOW LIGHT lets auto exposure keep the shutter open for several frame times when it is dark (up to 3 s):
+      a far brighter, cleaner night picture at a lower frame rate, and moving things smear.</p>
+  </details>
+
+  <details class="mod" id="sec-sentinel">
+    <summary><span>SENTINEL // TRIPWIRES, TAMPER, LOITERING</span><span class="sub" id="sn-sub">---</span></summary>
+    <div class="status num" id="sn-status">---</div>
+    <h3>TRIPWIRES</h3>
+    <div class="devs" id="sn-wires"></div>
+    <div class="row">
+      <button class="btn btn-pri" id="sn-draw">DRAW A TRIPWIRE ON THE FEED</button>
+      <button class="btn" id="sn-resetc">RESET COUNTERS</button>
+    </div>
+    <h3>TAMPER</h3>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="sn-moved"> CAMERA MOVED</label>
+      <label class="check"><input type="checkbox" id="sn-obstructed"> LENS COVERED / DEFOCUSED</label>
+      <label class="check"><input type="checkbox" id="sn-blind"> SUDDEN DARKNESS</label>
+      <label class="check"><input type="checkbox" id="sn-lights"> LOG LIGHTS ON / OFF</label>
+      <label class="field">LOITERING ALERT AFTER
+        <select id="sn-loiter">
+          <option value="0">OFF</option><option value="20">20 S</option><option value="30">30 S</option>
+          <option value="60">1 MIN</option><option value="120">2 MIN</option><option value="300">5 MIN</option>
+        </select>
+      </label>
+    </div>
+    <div class="row"><button class="btn btn-pri" id="sn-save">SAVE</button><button class="btn" id="sn-ack">CLEAR TAMPER STATE</button></div>
+    <p class="note">A tripwire counts the moving target each time it crosses the line; the arrow shows the IN direction. Counters restart at midnight
+      and keep counting while recording is OFF. Telegram alerts go out only while armed (MOTION or CONT).
+      Zones and tripwires are tied to the picture: after changing zoom or sensor mode, check them.</p>
+  </details>
+
+  <details class="mod" id="sec-report">
+    <summary><span>FORENSICS // HEATMAP + DAILY REPORT</span><span class="sub" id="rp-sub">---</span></summary>
+    <div class="row">
+      <div class="seg" id="rp-day"><button data-d="0" class="on">TODAY</button><button data-d="1">YESTERDAY</button></div>
+      <button class="btn" id="rp-heat-reset">RESET HEATMAP</button>
+    </div>
+    <dl class="kv kv-wide" id="rp-kv"></dl>
+    <div class="bars24" id="rp-bars" aria-label="Motion events per hour"></div>
+    <div class="tape-scale num"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+    <h3>TELEGRAM DIGEST</h3>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="rp-enabled"> SEND THE REPORT DAILY</label>
+      <label class="field">AT <input type="time" id="rp-time"></label>
+    </div>
+    <div class="row"><button class="btn btn-pri" id="rp-save">SAVE</button><button class="btn" id="rp-send">SEND NOW</button></div>
+    <p class="note num" id="rp-note">The digest covers the last 24 hours and carries the evidence chain fingerprint.</p>
+  </details>
+
+  <details class="mod" id="sec-evid">
+    <summary><span>EVIDENCE // HASH CHAIN + LOCK</span><span class="sub" id="ev-sub">---</span></summary>
+    <div class="status num" id="evd-status">---</div>
+    <div class="row"><button class="btn btn-pri" id="evd-verify">VERIFY THE CHAIN</button></div>
+    <p class="note">Each finished clip and photo is fingerprinted (SHA-256) and written to a ledger in which every entry also seals the one before it.
+      A file changed afterwards, or a ledger entry edited or removed, shows up on VERIFY. LOCK in the archive keeps a file out of automatic clean-up
+      and blocks deleting it. The fingerprint above also goes out with the daily Telegram digest, as a copy outside this device.</p>
+  </details>
+
+  <details class="mod" id="sec-tg">
+    <summary><span>ALERTS // TELEGRAM</span><span class="sub" id="tg-sub">---</span></summary>
+    <div class="status num" id="tg-status">---</div>
+    <ol class="steps">
+      <li>In Telegram open <b>@BotFather</b>, send <b>/newbot</b> and copy the bot <b>token</b>.</li>
+      <li>Paste the token below.</li>
+      <li>Send any message to your new bot, then press <b>LINK</b>.</li>
+    </ol>
+    <div class="row">
+      <input type="password" id="tg-token" placeholder="123456789:AA..." autocomplete="off" spellcheck="false">
+      <button class="btn btn-pri" id="tg-link">LINK</button>
+    </div>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="tg-enabled"> ALERTS ENABLED</label>
+      <label class="check"><input type="checkbox" id="tg-photo"> PHOTO ON MOTION</label>
+      <label class="check"><input type="checkbox" id="tg-clips"> CLIP UPLOAD // OFF-SITE BACKUP</label>
+      <label class="field">MIN INTERVAL
+        <select id="tg-cooldown">
+          <option value="15">15 S</option><option value="30">30 S</option><option value="60">1 MIN</option>
+          <option value="120">2 MIN</option><option value="300">5 MIN</option><option value="600">10 MIN</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <button class="btn btn-pri" id="tg-save">SAVE</button>
+      <button class="btn" id="tg-test">SEND TEST</button>
+      <button class="btn btn-warn" id="tg-forget">UNLINK</button>
+    </div>
+    <p class="note">Alerts fire in MOTION and CONT modes. Clips over 48 MB stay on the node. While the internet is down, alerts wait in a queue and go out when it returns.</p>
+  </details>
+
+  <details class="mod" id="sec-auto">
+    <summary><span>AUTO-ARM // SCHEDULE + PRESENCE</span><span class="sub" id="auto-sub">---</span></summary>
+    <div class="status num" id="auto-status">---</div>
+    <h3>SCHEDULE</h3>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="sch-enabled"> ARM DAILY</label>
+      <label class="field">FROM <input type="time" id="sch-start"></label>
+      <label class="field">TO <input type="time" id="sch-end"></label>
+    </div>
+    <h3>PRESENCE</h3>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="pr-enabled"> ARM WHEN ALL PHONES LEAVE WI-FI</label>
+      <label class="field">AWAY AFTER
+        <select id="pr-away">
+          <option value="5">5 MIN</option><option value="10">10 MIN</option><option value="15">15 MIN</option>
+          <option value="30">30 MIN</option><option value="60">60 MIN</option>
+        </select>
+      </label>
+    </div>
+    <div class="devs" id="pr-devices"></div>
+    <div class="row">
+      <input type="text" id="pr-name" placeholder="DEVICE NAME" maxlength="30" spellcheck="false">
+      <button class="btn" id="pr-this">ADD THIS DEVICE</button>
+    </div>
+    <div class="row">
+      <input type="text" id="pr-mac" placeholder="OR MAC AA:BB:CC:DD:EE:FF" spellcheck="false">
+      <button class="btn" id="pr-add">ADD MAC</button>
+    </div>
+    <h3>ON DISARM</h3>
+    <div class="form">
+      <label class="field">ACTION
+        <select id="auto-disarm">
+          <option value="camera_off">CAMERA OFF (PRIVACY)</option>
+          <option value="live_only">LIVE ONLY, NO REC</option>
+        </select>
+      </label>
+    </div>
+    <div class="row"><button class="btn btn-pri" id="auto-save">SAVE</button></div>
+    <p class="note">Armed while ANY enabled rule applies: inside the schedule window, or nobody home. Manual changes hold until a rule changes.
+      "ADD THIS DEVICE" only works from the phone itself on the home Wi-Fi.</p>
+  </details>
+
+  <details class="mod" id="sec-zones">
+    <summary><span>ZONES // MOTION MASK</span><span class="sub" id="z-sub">---</span></summary>
+    <div class="status num" id="z-status">---</div>
+    <p class="note">Exclude regions that move without meaning (TV, window, fan, curtains) to cut false triggers.</p>
+    <div class="row"><button class="btn btn-pri" id="z-edit">EDIT ZONES ON FEED</button></div>
+  </details>
+
+  <details class="mod" id="sec-tl">
+    <summary><span>CHRONO // DAILY TIMELAPSE</span><span class="sub" id="tl-sub">---</span></summary>
+    <div class="form">
+      <label class="check"><input type="checkbox" id="tl-enabled"> TIMELAPSE ENABLED</label>
+      <label class="field">FRAME EVERY
+        <select id="tl-interval">
+          <option value="30">30 S</option><option value="60">1 MIN</option><option value="120">2 MIN</option><option value="300">5 MIN</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <button class="btn btn-pri" id="tl-save">SAVE</button>
+      <button class="btn" id="tl-build">BUILD TODAY NOW</button>
+    </div>
+    <p class="note num" id="tl-status">---</p>
+  </details>
+</section>
+
+<footer class="foot num">
+  <span>PICAM HUD <span id="f-ver"></span> // ALL OVERLAYS RENDER IN THIS BROWSER; THE NODE STREAMS THE RAW FEED</span>
+  <span id="f-policy"></span>
+</footer>
+
+<dialog id="player">
+  <div class="pbar"><span class="num" id="ptitle"></span><button class="btn" id="pclose">CLOSE</button></div>
+  <video id="pvideo" controls playsinline preload="metadata"></video>
+</dialog>
+
+<script src="/static/hud.js?v=__V__" defer></script>
+<script src="/static/hud2.js?v=__V__" defer></script>
+</body>
+</html>

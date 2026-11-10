@@ -1,0 +1,25 @@
+{
+  "port": 9000,
+  "user": "admin",
+  "password": "change-me",
+  "data_dir": "/var/lib/picam",
+  "localhost_read": true,
+  "boot_camera": "last",
+
+  "retention_days": 7,
+  "max_gb": 25,
+  "min_free_gb": 3,
+  "segment_minutes": 10,
+
+  "pre_seconds": 5,
+  "post_seconds": 10,
+  "motion_pixel_threshold": 25,
+  "motion_fraction": 0.012,
+  "timestamp": true,
+  "timestamp_live": false,
+
+  "thermal_hot": 78,
+  "thermal_cool": 70,
+
+  "api_tokens": []
+}
