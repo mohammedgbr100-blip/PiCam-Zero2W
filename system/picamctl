@@ -11,14 +11,23 @@
 # Changing commands log in with the web UI account from the config, which only root
 # and the picam service can read; status is allowed from this machine without login.
 CONF=/etc/picam/config.json
-PORT=$(python3 -c "import json;print(json.load(open('$CONF')).get('port',9000))" 2>/dev/null || echo 9000)
+SELF=$(readlink -f "$0")
+# Run from / with isolated Python (-I): under sudo, a python3 -c / python3 - started in a
+# folder other users can write to would import their json.py etc. as root.
+cd / || exit 1
+PORT=$(python3 -I -c "import json;print(json.load(open('$CONF')).get('port',9000))" 2>/dev/null || echo 9000)
 API="http://127.0.0.1:${PORT}"
 # The login is handed to curl as a config line on stdin, never as a command-line argument
-# (arguments are visible to every local user in the process list).
-CRED=$(python3 - "$CONF" 2>/dev/null <<'EOF'
+# (arguments are visible to every local user in the process list). Control characters are
+# escaped so a password cannot add curl options.
+CRED=$(python3 -I - "$CONF" 2>/dev/null <<'EOF'
 import json, sys
 c = json.load(open(sys.argv[1]))
-esc = lambda s: s.replace('\\', '\\\\').replace('"', '\\"')
+def esc(s):
+    s = str(s)
+    for a, b in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")):
+        s = s.replace(a, b)
+    return s
 print('user = "%s:%s"' % (esc(c.get('user', 'admin')), esc(c.get('password', ''))))
 EOF
 )
@@ -39,29 +48,41 @@ case "$1" in
   zoom)
     case "$2" in reset|"") post /api/ptz '{"reset": true}' ;;
       *) post /api/ptz "{\"zoom\": $2}" ;; esac ;;
-  status|"") curl -fsS -m 10 "$API/api/status" | python3 -m json.tool ;;
+  status|"") curl -fsS -m 10 "$API/api/status" | python3 -I -m json.tool ;;
   passwd)
     [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
-    read -r -s -p "New web password: " P1; echo
-    read -r -s -p "Repeat: " P2; echo
+    IFS= read -r -s -p "New web password: " P1; echo
+    IFS= read -r -s -p "Repeat: " P2; echo
     [ -n "$P1" ] && [ "$P1" = "$P2" ] || { echo "passwords empty or different" >&2; exit 1; }
-    PICAM_NEWPW="$P1" python3 - "$CONF" <<'EOF'
+    PICAM_NEWPW="$P1" python3 -I - "$CONF" <<'EOF' || exit 1
 import json, os, sys
 p = sys.argv[1]; c = json.load(open(p)); c["password"] = os.environ["PICAM_NEWPW"]
-json.dump(c, open(p, "w"), indent=2)
+st = os.stat(p); tmp = p + ".tmp"          # same owner and mode, replaced in one step
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(c, f, indent=2)
+os.chown(tmp, st.st_uid, st.st_gid); os.chmod(tmp, st.st_mode & 0o777); os.replace(tmp, p)
 EOF
     systemctl restart picam && echo "password changed" ;;
   config)
     [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
     [ -n "$2" ] && [ -n "$3" ] || { echo "usage: sudo picamctl config KEY VALUE" >&2; exit 2; }
-    python3 - "$CONF" "$2" "$3" <<'EOF'
-import json, sys
+    case "$2" in user|password)
+      echo "use 'sudo picamctl passwd' for the login (a value on the command line is visible to other users)" >&2; exit 2 ;; esac
+    python3 -I - "$CONF" "$2" "$3" <<'EOF' || exit 1
+import json, os, sys
 p, k, v = sys.argv[1:4]; c = json.load(open(p))
 try: v = json.loads(v)
 except ValueError: pass
-c[k] = v; json.dump(c, open(p, "w"), indent=2); print(f"{k} = {v!r}")
+c[k] = v
+st = os.stat(p); tmp = p + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(c, f, indent=2)
+os.chown(tmp, st.st_uid, st.st_gid); os.chmod(tmp, st.st_mode & 0o777); os.replace(tmp, p)
+print(f"{k} = {v!r}")
 EOF
     systemctl restart picam ;;
   url)       echo "http://$(hostname -I | awk '{print $1}'):${PORT}/" ;;
-  *)         sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *)         sed -n '2,11p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

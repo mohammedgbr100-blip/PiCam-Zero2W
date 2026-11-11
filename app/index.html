@@ -409,11 +409,15 @@
     <div class="form">
       <label class="field">ACTION
         <select id="auto-disarm">
+          <option value="keep_recording">KEEP RECORDING, PAUSE ALERTS (SAFEST)</option>
           <option value="camera_off">CAMERA OFF (PRIVACY)</option>
           <option value="live_only">LIVE ONLY, NO REC</option>
         </select>
       </label>
     </div>
+    <p class="note">PRESENCE IS A CONVENIENCE, NOT A LOCK: ANYONE ON THE WI-FI CAN FAKE A PHONE'S ADDRESS.
+      WITH "KEEP RECORDING" A FAKED PHONE CAN ONLY PAUSE ALERTS, NEVER STOP THE RECORDING.
+      IF THE PHONES CANNOT BE CHECKED (WI-FI DOWN), NOBODY COUNTS AS HOME AND THE SCHEDULE STILL APPLIES.</p>
     <div class="row"><button class="btn btn-pri" id="auto-save">SAVE</button></div>
     <p class="note">Armed while ANY enabled rule applies: inside the schedule window, or nobody home. Manual changes hold until a rule changes.
       "ADD THIS DEVICE" only works from the phone itself on the home Wi-Fi.</p>

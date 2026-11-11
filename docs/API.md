@@ -10,11 +10,15 @@ The server checks, in this order:
 
 1. **Bearer token** (`Authorization: Bearer <token>`): only the routes in `Handler.TOKEN_SCOPE`,
    and only if the token has that scope. Everything else answers 403.
-2. **Localhost**: if the config has no `localhost_read` key, programs on the Pi are fully trusted
-   (old behaviour). With `"localhost_read": true` they may only `GET` the metadata routes in
-   `Handler.LOCAL_OPEN` (marked *local* below) without logging in.
+2. **Localhost**: programs on the Pi may `GET`/`HEAD` the metadata routes in `Handler.LOCAL_OPEN`
+   without logging in (`localhost_read`, true when missing since 2.2; before 2.2 a missing key
+   meant full trust). Those routes are marked *local* below; nothing else is ever granted by address.
 3. **Basic auth** with the web account (`user` / `password` in the config): everything.
-   8 wrong passwords from one address within 5 minutes lock that address out for 5 minutes (429).
+   8 wrong passwords from one address within 5 minutes: that address gets 429 until the oldest
+   of them is 5 minutes old.
+
+At most 48 connections are served at once, 16 per address; more are closed at once. The request
+line and headers must arrive within 15 s, and header lines are limited to 8 KB (431 otherwise).
 
 Every `POST` that is not made with a token must have `Content-Type: application/json`, and must
 not come from another site (`Origin` must match `Host`, `Sec-Fetch-Site` must not be
@@ -81,8 +85,8 @@ Then `sudo systemctl restart picam`.
 |---|---|---|---|
 | `/api/camera` | token arm | `{"on": true}` | camera on/off |
 | `/api/mode` | token arm | `{"mode": "off\|motion\|continuous"}` | recording mode |
-| `/api/snapshot` | token snapshot | `{}` | save a photo, returns `{"saved": name}` |
-| `/api/still` | login | `{}` | full 5 MP photo; the video pauses about 4 s. 409 if busy or off |
+| `/api/snapshot` | token snapshot | `{}` | save a photo, returns `{"saved": name}`. 429 within `snapshot_min_interval` of the last photo, 507 when free space is below `min_free_gb`, 409 when the camera is off |
+| `/api/still` | login | `{}` | full 5 MP photo; the video pauses about 4 s. 409 if busy or off; 429 / 507 as for snapshots |
 | `/api/settings` | login | any of `resolution, fps, rotation, mirror, quality, preview, imaging, ptz` | partial update; restarts the camera only when one of the first six changes (`RESTART_KEYS`) |
 | `/api/imaging` | login | imaging keys, or `{"preset": "STARLIGHT"}` | live, no restart |
 | `/api/ptz` | login | `{"zoom": 2.5, "x": 0.3, "y": 0.6}` or `{"reset": true}` | sensor zoom, centre in 0..1 stream coordinates |

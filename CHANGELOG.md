@@ -1,6 +1,36 @@
 # Changelog
 
-## Unreleased
+## 2.2 (not deployed yet)
+
+Fixes for the medium findings of the independent security audit of 2.1.
+
+**Security**
+- Local programs are never trusted by address alone. A config without `localhost_read` gave
+  every program on the Pi (and everyone behind a proxy or tunnel on it) full access; a missing
+  key now means metadata only, and install.sh writes the key into older configs.
+- Connection ceiling (48, 16 per address), a 15 s deadline for the request head and 8 KB
+  header lines: a device on the network can no longer exhaust the Pi's memory or threads
+  without logging in. `TasksMax=256` in the unit as a backstop.
+- Photos can no longer fill the card and make retention delete recordings: one photo every 2 s
+  (`snapshot_min_interval`), refused below `min_free_gb`, their own size cap
+  (`max_snapshot_gb`), and unique names that never overwrite a sealed photo. When retention
+  has to delete recordings for space, an alert goes out (before, the disk alert could not fire).
+- Evidence ledger: a file sealed again with different content is a `reseal` and shows as
+  RESEALED; crash recovery no longer re-seals finished clips; a torn line after a power cut is
+  repaired and verification continues past it; every break is reported; a missing, cut-short
+  or replaced ledger fails verification; locks are rebuilt from the ledger if the locks file is
+  lost or corrupt; install.sh makes the ledger append-only (`chattr +a`); the daily report
+  carries the full head hash.
+- Scripts run as root (`picamctl`, `install.sh`, `dev/api.sh`) start from `/` and use isolated
+  Python, so a file in the current folder can never be imported as root. The first-run config
+  is created 0600 from the first byte. `picamctl config user|password` is refused (use
+  `passwd`), and config writes are atomic.
+- Presence: only ARP replies addressed to the Pi from the hardware they name count; a failed
+  presence check counts as "nobody home" and the schedule still applies; new default disarm
+  action `keep_recording` (alerts pause, recording continues), so a faked phone cannot stop
+  the recording.
+
+## Unreleased (after 2.1)
 
 **Security**
 - `picamctl` hands the web login to curl on stdin instead of the command line, where every

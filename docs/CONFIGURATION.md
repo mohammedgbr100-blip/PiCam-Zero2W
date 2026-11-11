@@ -24,7 +24,7 @@ The config can also be loaded from another path with the `PICAM_CONFIG` environm
 | `port` | `9000` | HTTP port |
 | `user` | `"admin"` | web login name |
 | `password` | `""` | web password. Empty = only programs on the Pi can use the API. Change with `sudo picamctl passwd` |
-| `localhost_read` | *(absent)* | absent: programs on the Pi are fully trusted. `true`: they may read status and other metadata without logging in, nothing else. `false`: they must log in like everyone else. New installs set `true` |
+| `localhost_read` | `true` | programs on the Pi may read status and other metadata without logging in; `false`: they must log in like everyone. Never more than metadata (before 2.2 a missing key meant full trust; install.sh now writes the key). |
 | `api_tokens` | `[]` | `[{"name", "sha256", "scopes"}]`, see [API.md](API.md#token-scopes) |
 
 ### Storage
@@ -34,7 +34,9 @@ The config can also be loaded from another path with the `PICAM_CONFIG` environm
 | `data_dir` | `"/var/lib/picam"` | recordings, photos and state files |
 | `retention_days` | `7` | delete clips older than this |
 | `max_gb` | `25` | keep the recordings folder under this size (oldest go first) |
-| `min_free_gb` | `3` | keep at least this much free disk space |
+| `min_free_gb` | `3` | keep at least this much free disk space; below it new photos are refused (507) |
+| `max_snapshot_gb` | `2` | size cap for photos (oldest unlocked go first), so photos never push recordings out |
+| `snapshot_min_interval` | `2` | seconds between saved photos (SNAP, 5MP, API); faster requests get 429 |
 | `segment_minutes` | `10` | length of continuous-recording files |
 
 Locked evidence files are never deleted by retention.
@@ -95,6 +97,6 @@ A broken or outdated file is repaired on start: what can be kept is kept, the re
 
 Holds the Telegram bot token, so it is created with mode 0600. Sections: `telegram`, `zones`
 (16x12 grid of watched cells), `schedule` (`start`/`end` "HH:MM"), `presence` (phone MAC
-addresses, `away_minutes`), `auto` (`disarm_action`), `timelapse` (`interval` seconds) and
+addresses, `away_minutes`), `auto` (`disarm_action`: `keep_recording` = default since 2.2, alerts pause while someone is home and recording continues; `camera_off`; `live_only`), `timelapse` (`interval` seconds) and
 `intel` (tripwires, loiter, tamper, lights log, daily report time). Defaults: `FEATURE_DEFAULTS`
 in `picam.py` and `DEFAULTS` in `intel.py`.

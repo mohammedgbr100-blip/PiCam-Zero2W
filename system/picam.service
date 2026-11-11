@@ -25,6 +25,8 @@ ExecStart=/usr/bin/python3 /opt/picam/picam.py
 Environment=PYTHONUNBUFFERED=1
 Environment=LIBCAMERA_LOG_LEVELS=*:WARN
 Restart=always
+# thread ceiling: the server caps connections too, this is the backstop
+TasksMax=256
 RestartSec=5
 Nice=5
 
