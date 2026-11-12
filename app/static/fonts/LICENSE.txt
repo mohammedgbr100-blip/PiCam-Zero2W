@@ -1,7 +1,10 @@
-Fonts bundled with the PiCam HUD (latin subsets, served from Google Fonts):
+Fonts bundled with the PiCam HUD (latin subsets as served by Google Fonts):
 
-  ShareTechMono-latin.woff2  Share Tech Mono, Copyright 2012 Carrois Type Design
-  JetBrainsMono-latin.woff2  JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors
+  ShareTechMono-latin.woff2  Share Tech Mono 1.003
+      Copyright (c) 2012, Carrois Type Design, Ralph du Carrois (post@carrois.com www.carrois.com),
+      with Reserved Font Name 'Share'.
+  JetBrainsMono-latin.woff2  JetBrains Mono 2.211
+      Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
-Both are licensed under the SIL Open Font License, Version 1.1:
-https://openfontlicense.org
+Both are licensed under the SIL Open Font License, Version 1.1: the full text is in OFL.txt next
+to this file, and with a FAQ at https://openfontlicense.org

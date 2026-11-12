@@ -35,7 +35,7 @@ start
 echo "auth and scopes"
 expect "local status without login"            200 "$(code GET /api/status)"
 has    "old settings file migrated (rot 180)"  '"display_rotation": 180'
-has    "version 2.2.1 reported"                '"version": "2.2.1"'
+has    "version 2.2.2 reported"                '"version": "2.2.2"'
 has    "old settings file gets the standard preview" '"preview": "standard"'
 expect "page needs login"                      401 "$(code GET /)"
 expect "snapshot needs login"                  401 "$(code GET /snapshot.jpg)"
@@ -107,6 +107,33 @@ has    "preview setting kept by a partial update" '"preview": "hq"'
 expect "ptz reset"                             200 "$(code POST /api/ptz "${B[@]}" -H "$J" -d '{"reset":true}')"
 expect "still while camera off"                409 "$(code POST /api/still "${B[@]}" -H "$J" -d '{}')"
 expect "snapshot while camera off"             409 "$(code POST /api/snapshot "${B[@]}" -H "$J" -d '{}')"
+
+echo "broken requests are refused, nothing is done"
+expect "camera: no body"                       400 "$(code POST /api/camera "${B[@]}" -H "$J")"
+expect "camera: on as a string"                400 "$(code POST /api/camera "${B[@]}" -H "$J" -d '{"on":"false"}')"
+has    "camera: says why"                      'on must be true or false'
+expect "camera: not JSON"                      400 "$(code POST /api/camera "${B[@]}" -H "$J" -d 'on=true')"
+expect "camera: JSON array"                    400 "$(code POST /api/camera "${B[@]}" -H "$J" -d '[true]')"
+expect "ptz: NaN refused"                      400 "$(code POST /api/ptz "${B[@]}" -H "$J" -d '{"zoom":NaN}')"
+has    "ptz: says why"                         'NaN and Infinity are not allowed'
+expect "negative Content-Length refused"       400 "$(code POST /api/camera "${B[@]}" -H "$J" -H 'Content-Length: -5' -d '{"on":true}')"
+expect "chunked body refused"                  400 "$(code POST /api/camera "${B[@]}" -H "$J" -H 'Transfer-Encoding: chunked' -d '{"on":true}')"
+expect "deeply nested body refused"            400 "$(code POST /api/ptz "${B[@]}" -H "$J" -d "$(printf '[%.0s' $(seq 1 3000))")"
+expect "ptz: 1e999 refused"                    400 "$(code POST /api/ptz "${B[@]}" -H "$J" -d '{"zoom":1e999}')"
+expect "ptz: 400-digit integer refused"        400 "$(code POST /api/ptz "${B[@]}" -H "$J" -d "{\"zoom\":$(printf '9%.0s' $(seq 1 400))}")"
+# a body shorter than its Content-Length (the client stopped sending): 400, not "{}"
+CUT=$(PW="$PW" python3 -I - <<'EOF'
+import base64, os, socket
+s = socket.create_connection(("127.0.0.1", 9100), 5)
+auth = base64.b64encode(("admin:" + os.environ["PW"]).encode()).decode()
+s.sendall(("POST /api/camera HTTP/1.1\r\nHost: 127.0.0.1:9100\r\nAuthorization: Basic " + auth +
+           "\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"on\": true").encode())
+s.shutdown(socket.SHUT_WR)
+s.settimeout(10)
+print(s.recv(300).decode(errors="replace").split("\r\n")[0])
+EOF
+)
+case "$CUT" in *" 400 "*) echo "  ok   camera: body cut short refused";; *) echo "  FAIL camera: body cut short: $CUT"; FAIL=1;; esac
 
 echo "CAM-02 (USB webcam), camera off"
 expect "stream2 needs login"                   401 "$(code GET /stream2.mjpg)"

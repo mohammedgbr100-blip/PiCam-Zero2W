@@ -41,6 +41,7 @@ import http.client
 import io
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -80,7 +81,7 @@ from timelapse import Timelapse
 http.client._MAXHEADERS = 40
 http.client._MAXLINE = 8192
 
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 CONFIG_PATH = os.environ.get("PICAM_CONFIG", "/etc/picam/config.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -1568,7 +1569,8 @@ def features_view():
                                "queued": TG.queued()}
     f["presence"]["status"] = AUTO.device_status()
     f["automation"] = {"away": AUTO.away, "schedule_active": AUTO.schedule_active,
-                       "armed_by_rules": AUTO.last_desired, "error": AUTO.last_error}
+                       "armed_by_rules": AUTO.last_desired, "error": AUTO.last_error,
+                       "alerts_paused": ALERTS["paused"], "probe_error": AUTO.probe_error}
     f["timelapse"]["status"] = {"frames_today": TL.frames_today(), "building": TL.building,
                                 "last_error": TL.last_error}
     f["zone_grid"] = [ZONE_COLS, ZONE_ROWS]
@@ -1639,11 +1641,15 @@ TAMPER_TEXT = {
 
 
 def intel_emit(kind, msg, alert=False, data=None):
-    """Events from the intelligence layer: always logged, sent to Telegram while armed."""
+    """Events from the intelligence layer: always logged, sent to Telegram while armed.
+    A camera moved or covered (TAMPER MOVED / OBSTRUCTED) is sent even while alerts are paused:
+    the pause comes from "someone is home", which a faked phone can claim. Sudden darkness
+    (BLIND) stays paused, since it is also what switching off the light looks like."""
     log_event(kind, msg)
-    if not alert or ALERTS["paused"] or not TG.ready():
-        return
     data = data or {}
+    sabotage = kind == "TAMPER" and data.get("tamper") in ("MOVED", "OBSTRUCTED")
+    if not alert or (ALERTS["paused"] and not sabotage) or not TG.ready():
+        return
     key = kind + ":" + str(data.get("line") or data.get("tamper") or "")
     now = time.time()
     if now - _alert_at.get(key, 0) < 30:
@@ -1695,13 +1701,23 @@ def auto_disarm(reason):
     TG.send_text("🔓 تم إيقاف المراقبة تلقائياً: " + reason)
 
 
+def auto_no_rules():
+    """Neither schedule nor presence is in use any more: a pause they started has nothing left
+    that would end it, so it ends now."""
+    if ALERTS["paused"]:
+        ALERTS["paused"] = False
+        log.info("alerts resumed: no automation rule left")
+        log_event("AUTO", "ALERTS RESUMED // NO RULE LEFT")
+        TG.send_text("🔔 عادت التنبيهات: لم تبقَ قاعدة تسليح تلقائي")
+
+
 INTEL = intel_mod.Intel(DATA_DIR, lambda: FEATURES["intel"], intel_emit, CAM.save_thumb)
 CAM.intel = INTEL
 CAM.on_motion_event = on_motion_event
 CAM.on_clip_ready = on_clip_ready
 CAM.on_notice = lambda text: TG.send_text(text + "\n" + _stamp_now())
 CAM.set_zones(FEATURES["zones"])
-AUTO = Automation(lambda: FEATURES, auto_arm, auto_disarm)
+AUTO = Automation(lambda: FEATURES, auto_arm, auto_disarm, auto_no_rules)
 TL = Timelapse(CAM.timelapse_frame, lambda: FEATURES["timelapse"],
                lambda: CAM.display_rotation, os.path.join(DATA_DIR, "timelapse_frames"), TL_DIR)
 
@@ -2285,6 +2301,27 @@ def auth_fail(ip):
 
 
 # ---------- HTTP ----------
+class BadBody(ValueError):
+    """A POST body that cannot be used: answered with 400, nothing is done."""
+
+
+def _no_constant(name):
+    raise BadBody("NaN and Infinity are not allowed")
+
+
+def _finite_float(text):
+    v = float(text)
+    if not math.isfinite(v):
+        raise BadBody("number out of range: " + text[:20])
+    return v
+
+
+def _small_int(text):
+    if len(text.lstrip("-")) > 20:
+        raise BadBody("number out of range")
+    return int(text)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PiCam/" + VERSION
     protocol_version = "HTTP/1.1"
@@ -2301,6 +2338,7 @@ class Handler(BaseHTTPRequestHandler):
         timer = threading.Timer(self.HEAD_DEADLINE, self._head_too_slow)
         timer.daemon = True
         self._head_timer = timer
+        self._head_late = False
         timer.start()
         try:
             super().handle_one_request()
@@ -2310,9 +2348,15 @@ class Handler(BaseHTTPRequestHandler):
     def parse_request(self):
         ok = super().parse_request()      # reads the headers
         self._head_timer.cancel()
+        if self._head_late:
+            # the deadline shut the socket while the headers were being read: what arrived is
+            # only part of the request, and acting on part of it could do the wrong thing
+            self.close_connection = True
+            return False
         return ok
 
     def _head_too_slow(self):
+        self._head_late = True
         self.close_connection = True
         try:
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -2401,17 +2445,35 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _json_body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0:
+        """The JSON object a POST sent, {} when it sent no body. BadBody for anything else (too
+        large, cut short, not JSON, not an object, NaN or infinite numbers): a broken request is
+        refused instead of acting as if it had asked for nothing (it used to turn the camera off)."""
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True           # the body would stay in the stream
+            raise BadBody("chunked or encoded bodies are not supported: send Content-Length")
+        cl = (self.headers.get("Content-Length") or "0").strip()
+        if not re.fullmatch(r"\d{1,9}", cl):
+            self.close_connection = True
+            raise BadBody("bad Content-Length")
+        n = int(cl)
+        if n == 0:
             return {}
         if n > 65536:
             self.close_connection = True
-            return {}
+            raise BadBody("request body too large")
+        data = self.rfile.read(n)
+        if len(data) != n:
+            self.close_connection = True
+            raise BadBody("request body cut short")
         try:
-            body = json.loads(self.rfile.read(n) or b"{}")
-        except ValueError:
-            return {}
-        return body if isinstance(body, dict) else {}
+            body = json.loads(data, parse_constant=_no_constant, parse_float=_finite_float, parse_int=_small_int)
+        except RecursionError:
+            raise BadBody("request body nested too deeply")
+        except ValueError as e:
+            raise BadBody("request body is not valid JSON" if not isinstance(e, BadBody) else str(e))
+        if not isinstance(body, dict):
+            raise BadBody("request body must be a JSON object")
+        return body
 
     def do_GET(self):
         if not self._authorized():
@@ -2537,10 +2599,15 @@ class Handler(BaseHTTPRequestHandler):
                     or (origin and urlparse(origin).netloc != self.headers.get("Host", ""))):
                 return self._deny(403, "cross-site or non-JSON request refused")
         path = urlparse(self.path).path
-        body = self._json_body()
+        try:
+            body = self._json_body()
+        except BadBody as e:
+            return self._send(400, {"error": str(e)})
         if path == "/api/camera":
+            on = body.get("on")
+            if not isinstance(on, bool):        # "false", 0, a missing key: never guess
+                return self._send(400, {"error": "on must be true or false"})
             ALERTS["paused"] = False            # an explicit choice ends an automatic pause
-            on = bool(body.get("on"))
             ok = CAM.start() if on else (CAM.stop() or True)
             save_state(CAM.on, CAM.mode)
             return self._send(200 if ok else 500, status())

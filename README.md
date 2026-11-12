@@ -106,6 +106,13 @@ To remove PiCam (recordings in `/var/lib/picam` are kept unless you delete them 
 sudo systemctl disable --now picam && sudo rm -rf /opt/picam /etc/systemd/system/picam.service /usr/local/bin/picamctl /usr/local/sbin/picam-precheck
 ```
 
+The evidence ledger is append-only (`chattr +a`), so deleting the data folder too needs the
+flag lifted first. This deletes every recording, photo and the evidence ledger:
+
+```bash
+sudo chattr -a /var/lib/picam/evidence.log && sudo rm -rf /var/lib/picam /etc/picam
+```
+
 ## Daily use
 
 The web page does everything. From the Pi's command line:
@@ -137,9 +144,13 @@ app/                 the program, copied to /opt/picam
   automation.py      arming by schedule and phone presence
   timelapse.py       daily timelapse
   frames.py          YUV to RGB for full-size photos, colour-range fix for preview pictures
+  storage.py         storage policy: what goes first when the card fills
+  cam2.py            CAM-02, the second camera (network camera over RTSP, or a USB webcam)
+  cam2net.py         CAM-02 network parts: ONVIF events and pan/tilt, ffmpeg commands
   index.html         the web page
-  static/            hud.js, hud2.js (page logic), hud.css, fonts
-system/              picam.service (systemd), picamctl (CLI), picam-precheck
+  static/            hud.js, hud2.js, cam2.js (page logic), hud.css, fonts
+system/              picam.service (systemd), picamctl (CLI), picam-precheck,
+                     picam-netmode (EXPERIMENTAL field mode, not installed)
 tests/               unit tests, HTTP tests on a staging copy, live camera checks,
                      sensor and load probes (see tests/README.md)
 dev/                 helpers for testing on a real Pi (authenticated API calls, login proxy)
@@ -155,8 +166,22 @@ install.sh           installer and updater
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every config key
 - [docs/CAMERA-NOTES.md](docs/CAMERA-NOTES.md): sensor quirks and measured numbers (read before touching rotation)
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): common problems
+- [docs/FIELD-MODE.md](docs/FIELD-MODE.md): EXPERIMENTAL design for using the Pi without a router
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to change the code and test it
 - [CHANGELOG.md](CHANGELOG.md): versions
+
+## Experimental features: read before use
+
+- **LOCAL FIELD MODE (`system/picam-netmode`) is NOT field-tested.** It turns the Pi into its own
+  Wi-Fi access point so it can run without the home router. It has only been checked with
+  `--dry-run` and mocked NetworkManager commands, never switched on away from home. It changes
+  the Pi's network: a mistake can leave the Pi unreachable until it reverts by itself (after 10
+  minutes by default) or until you reach it another way. `install.sh` does not install it. Try it
+  only at home, with a second way into the Pi (USB cable, keyboard and screen), as described in
+  [docs/FIELD-MODE.md](docs/FIELD-MODE.md). Known gaps: no clock battery (wrong timestamps after a
+  power cut without internet), alerts wait in memory only, the Pi boots back into home mode.
+- **A USB webcam as CAM-02** works, but on a Pi Zero 2 W it reset the Pi during tests (USB power);
+  a network camera is the tested CAM-02.
 
 ## Security
 

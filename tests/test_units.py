@@ -305,6 +305,105 @@ v = L.verify_chain()
 check("a damaged middle line is reported and later records still checked",
       not v["ok"] and [b["line"] for b in v["breaks"]] == [2] and v["records"] == 2, str(v))
 
+d, r, L = fresh_ledger("one-gap")
+for x in "abcdef":
+    L.seal(clip(r, x + ".mp4", x.encode() * 300))
+lines = open(L.path).read().splitlines()
+lines[1] = lines[1][:20]                              # record 2 of 6 unreadable
+open(L.path, "w").write("\n".join(lines) + "\n")
+v = L.verify_chain()
+check("one damaged line in six records is one break, not one per later record",
+      [b["line"] for b in v["breaks"]] == [2] and not v["problems"] and v["records"] == 5, str(v))
+
+d, r, L = fresh_ledger("two-gaps")
+for x in "abcdef":
+    L.seal(clip(r, x + ".mp4", x.encode() * 300))
+lines = open(L.path).read().splitlines()
+lines[1], lines[2] = lines[1][:20], "garbage"         # records 2 and 3 unreadable
+open(L.path, "w").write("\n".join(lines) + "\n")
+v = L.verify_chain()
+check("two damaged lines in a row are two breaks", [b["line"] for b in v["breaks"]] == [2, 3], str(v))
+
+d, r, L = fresh_ledger("linked-over")
+for x in "abc":
+    L.seal(clip(r, x + ".mp4", x.encode() * 300))
+lines = open(L.path).read().splitlines()
+lines.insert(1, '{"seq": 2, "t": 1, "op": "se')      # a 2.1 power cut: torn line closed, no repair
+open(L.path, "w").write("\n".join(lines) + "\n")
+v = L.verify_chain()
+check("a torn line the next record links over is harmless (no record hidden)",
+      v["ok"] and v["torn_lines"] == [2] and not v["breaks"], str(v))
+L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("... and is no damage after a restart either", L2.damaged is None, str(L2.damaged))
+
+d, r, L = fresh_ledger("foreign-append")
+for x in "abc":
+    L.seal(clip(r, x + ".mp4", x.encode() * 300))
+other = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+other.seal(clip(r, "d.mp4", b"d" * 300))              # a valid record from another writer
+v = L.verify_chain()
+check("a valid record appended by another writer is still a failure",
+      not v["ok"] and any("does not end" in p for p in v["problems"]), str(v))
+
+import threading  # noqa: E402
+d, r, L = fresh_ledger("seal-during-check")
+L.seal(clip(r, "a.mp4", b"a" * 300))
+names = [clip(r, "s%02d.mp4" % k, b"s%d" % k * 200) for k in range(30)]
+sealer = threading.Thread(target=lambda: [L.seal(p) for p in names])
+sealer.start()
+results = []
+while sealer.is_alive():
+    results.append(L.verify_chain()["ok"])
+sealer.join()
+results.append(L.verify_chain()["ok"])
+check("seals by this service during checks never fail them", all(results) and L.seq == 31, str(results.count(False)))
+
+d, r, L = fresh_ledger("partial-line")
+L.seal(clip(r, "a.mp4", b"a" * 300))
+with open(L.path, "a") as f:
+    f.write("x")                                       # someone writes part of a line
+L.seal(clip(r, "b.mp4", b"b" * 300))
+lines = open(L.path).read().splitlines()
+v = L.verify_chain()
+check("a record is never glued to a partial line", lines[1] == "x" and json.loads(lines[2])["seq"] == 2
+      and v["ok"] and v["torn_lines"] == [2], str(lines[:3]))
+
+d, r, L = fresh_ledger("glued")
+for x in "abcd":
+    L.seal(clip(r, x + ".mp4", x.encode() * 300))
+lines = open(L.path).read().splitlines()
+lines[3] = "x" + lines[3]                              # record 4 hidden behind a partial line
+open(L.path, "w").write("\n".join(lines) + "\n")
+L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})   # resumes after record 3
+L2.seal(clip(r, "e.mp4", b"e" * 300))                 # links straight over the glued line
+v = L2.verify_chain()
+check("a record hidden in a damaged line is a break, never 'torn'",
+      not v["ok"] and [b["reason"] for b in v["breaks"]] == ["record hidden in a damaged line"]
+      and L2.damaged == 4, str(v["breaks"]))
+
+d, r, L = fresh_ledger("glued-tail")
+L.seal(clip(r, "a.mp4", b"a" * 300))
+with open(L.path, "a") as f:                           # no newline at the end: looks torn
+    f.write('x{"seq":2,"t":1,"op":"seal","kind":"recordings","file":"z.mp4","size":1,"sha":"0","prev":"'
+            + L.head + '","h":"0"}')
+L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("a glued last line is kept as damage, not repaired at start-up",
+      L2.damaged == 2 and L2.repaired == [] and L2.seq == 1, "%s %s" % (L2.damaged, L2.repaired))
+
+d, r, L = fresh_ledger("infinity")
+L.seal(clip(r, "a.mp4", b"a" * 300))
+with open(L.path, "a") as f:
+    f.write('{"seq": Infinity, "h": "x", "prev": "y", "op": "seal"}\n')
+    f.write('{"seq": 3, "t": 1e999, "h": "x", "prev": "y", "op": "seal"}\n')
+    f.write("[" * 5000 + "\n")                           # nested deeper than Python's recursion limit
+try:
+    L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+    started = True
+except Exception as e:
+    started, L2 = False, None
+check("lines with Infinity, 1e999 or deep nesting cannot stop the service at start-up",
+      started and L2.damaged == 2 and L2.seq == 1 and not L2.verify_chain()["ok"])
+
 d, r, L = fresh_ledger("reseal")
 p = clip(r, "x.jpg", b"first")
 L.seal(p)
@@ -365,7 +464,7 @@ check("concurrent lock changes keep the locks file valid", not errs and isinstan
 print("automation")
 import socket  # noqa: E402
 import automation  # noqa: E402
-my_mac, my_ip = bytes.fromhex("b827eb000001"), socket.inet_aton("192.168.1.10")
+my_mac, my_ip = bytes.fromhex("b827eb000001"), socket.inet_aton("192.0.2.20")
 phone = bytes.fromhex("aabbccddeeff")
 
 
@@ -374,13 +473,13 @@ def arp_reply(eth_src, sender_mac, sender_ip, target_mac, target_ip):
             + socket.inet_aton(sender_ip) + target_mac + target_ip)
 
 
-ok_frame = arp_reply(phone, phone, "192.168.1.20", my_mac, my_ip)
+ok_frame = arp_reply(phone, phone, "192.0.2.30", my_mac, my_ip)
 check("a genuine ARP reply to us is accepted",
-      automation.parse_arp_reply(ok_frame, my_mac, my_ip) == ("192.168.1.20", "AA:BB:CC:DD:EE:FF"))
+      automation.parse_arp_reply(ok_frame, my_mac, my_ip) == ("192.0.2.30", "AA:BB:CC:DD:EE:FF"))
 check("a reply addressed to another host is ignored",
-      automation.parse_arp_reply(arp_reply(phone, phone, "192.168.1.20", bytes(6), my_ip), my_mac, my_ip) is None)
+      automation.parse_arp_reply(arp_reply(phone, phone, "192.0.2.30", bytes(6), my_ip), my_mac, my_ip) is None)
 check("a reply whose Ethernet source differs from the MAC it claims is ignored",
-      automation.parse_arp_reply(arp_reply(bytes.fromhex("112233445566"), phone, "192.168.1.20", my_mac, my_ip), my_mac, my_ip) is None)
+      automation.parse_arp_reply(arp_reply(bytes.fromhex("112233445566"), phone, "192.0.2.30", my_mac, my_ip), my_mac, my_ip) is None)
 
 armed = []
 cfg = {"schedule": {"enabled": True, "start": "00:00", "end": "23:59"},
@@ -395,8 +494,33 @@ def broken_probe(devs):
 A._probe = broken_probe
 A.last_desired = False
 A.evaluate()
-check("a failed presence check still arms (fail safe) and keeps the schedule",
-      armed and not armed[0].startswith("DISARM") and A.away is True and A.probe_error, str(armed))
+check("a failed presence check: the schedule still applies (it arms here) and the error is kept",
+      armed and not armed[0].startswith("DISARM") and A.probe_error, str(armed))
+
+# a failed check is no sighting: a phone seen a minute ago keeps the house "home" until
+# away_minutes have passed (one Wi-Fi drop must not arm, nor switch a camera on)
+armed.clear()
+cfg2 = {"schedule": {"enabled": False},
+        "presence": {"enabled": True, "devices": [{"mac": "AA:BB:CC:DD:EE:FF", "name": "P"}], "away_minutes": 10}}
+A2 = automation.Automation(lambda: cfg2, lambda why: armed.append(why), lambda why: armed.append("DISARM " + why))
+A2._probe = broken_probe
+A2.devices["AA:BB:CC:DD:EE:FF"] = {"ip": "192.0.2.30", "last_seen": time.time() - 60}
+A2.last_desired = False
+A2.evaluate()
+check("failed check, phone seen 1 min ago: still home, nothing armed",
+      A2.away is False and A2.probe_error and armed == [], str(armed))
+A2.devices["AA:BB:CC:DD:EE:FF"]["last_seen"] = time.time() - 11 * 60
+A2.evaluate()
+check("failed checks for longer than away_minutes: armed (fail safe)",
+      A2.away is True and armed and not armed[0].startswith("DISARM"), str(armed))
+
+# no rule left (presence switched off while alerts were paused): the pause must be ended
+called = []
+cfg3 = {"schedule": {"enabled": False}, "presence": {"enabled": False, "devices": []}}
+A3 = automation.Automation(lambda: cfg3, lambda why: None, lambda why: None, lambda: called.append(1))
+A3.last_desired = False
+A3.evaluate()
+check("no rule left: the callback that ends a pause runs", called == [1] and A3.last_desired is None)
 
 # ------------------------------------------------------------------ storage policy
 print("storage")
@@ -573,14 +697,14 @@ finally:
 
 # ------------------------------------------------------------------ cam2: network camera (RTSP), no camera needed
 print("cam2 rtsp")
-rc = cam2.cam2_config({"cam2": {"host": "192.0.2.83", "user": "cam", "password": "p@ss:w/rd'x"}})
+rc = cam2.cam2_config({"cam2": {"host": "192.0.2.10", "user": "cam", "password": "p@ss:w/rd'x"}})
 check("host set: network camera, live at 5 fps", rc["enabled"] and rc["source"] == "rtsp"
       and rc["record_stream"] == "stream1" and rc["fps"] == 5)
 check("an fps from the config is kept", cam2.cam2_config({"cam2": {"host": "1.2.3.4", "fps": 8}})["fps"] == 8)
 url = cam2.rtsp_url(rc, "stream1")
-check("address with the login escaped", url == "rtsp://cam:p%40ss%3Aw%2Frd%27x@192.0.2.83:554/stream1", url)
-check("address to show has no login", cam2.rtsp_url(rc, "stream2", secret=False) == "rtsp://192.0.2.83:554/stream2")
-check("login hidden in error texts", cam2.redact(url + ": 401 Unauthorized") == "rtsp://***@192.0.2.83:554/stream1: 401 Unauthorized")
+check("address with the login escaped", url == "rtsp://cam:p%40ss%3Aw%2Frd%27x@192.0.2.10:554/stream1", url)
+check("address to show has no login", cam2.rtsp_url(rc, "stream2", secret=False) == "rtsp://192.0.2.10:554/stream2")
+check("login hidden in error texts", cam2.redact(url + ": 401 Unauthorized") == "rtsp://***@192.0.2.10:554/stream1: 401 Unauthorized")
 check("a bad host switches CAM-02 off", not cam2.cam2_config({"cam2": {"source": "rtsp", "host": "a b"}})["enabled"])
 check("the older usb_camera key still works", cam2.cam2_config({"usb_camera": {"width": 320}})["width"] == 320
       and cam2.cam2_config({"usb_camera": {}})["source"] == "usb")
@@ -626,9 +750,9 @@ check("next part starts at the latest keyframe", ring.head(latest=True) == PAT +
 
 rdir = os.path.join(tmp, "rtsp")
 R = cam2.Cam2({"pre_seconds": 3, "post_seconds": 5, "segment_minutes": 10, "motion_pixel_threshold": 25,
-               "motion_fraction": 0.012, "timestamp": True, "cam2": {"host": "192.0.2.83"}},
+               "motion_fraction": 0.012, "timestamp": True, "cam2": {"host": "192.0.2.10"}},
               FakeLive(), rdir, rdir, rdir, lambda: True, lambda: "motion", lambda k, m="": None)
-check("network camera named and shown without login", R.source == "rtsp" and R.device == "rtsp://192.0.2.83:554/stream2"
+check("network camera named and shown without login", R.source == "rtsp" and R.device == "rtsp://192.0.2.10:554/stream2"
       and R.status()["encoder"] == "copy" and R.status()["live_modes"]["MAX"]["kind"] == "h264")
 R.on, R.size = True, (640, 360)
 t = time.monotonic()

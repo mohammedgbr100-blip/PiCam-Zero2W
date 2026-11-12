@@ -118,10 +118,11 @@ def in_window(now_hm, start, end):
 
 
 class Automation:
-    def __init__(self, get_cfg, on_arm, on_disarm):
+    def __init__(self, get_cfg, on_arm, on_disarm, on_no_rules=None):
         self.get_cfg = get_cfg
         self.on_arm = on_arm
         self.on_disarm = on_disarm
+        self.on_no_rules = on_no_rules   # called while neither schedule nor presence is in use
         self.iface = default_iface()
         self.devices = {}       # MAC -> {"ip": str|None, "last_seen": float}
         self.away = None
@@ -202,29 +203,39 @@ class Automation:
             self.schedule_active = None
         devs = pres.get("devices") or []
         if pres.get("enabled") and devs:
+            away_s = pres.get("away_minutes", 10) * 60
             try:
                 self._probe(devs)
-                away_s = pres.get("away_minutes", 10) * 60
-                now = time.time()
-                with self._lock:
-                    home = any(now - self.devices.get(d["mac"], {}).get("last_seen", 0) < away_s for d in devs)
-                self.away = not home
                 self.probe_error = None
-                (arm_why if self.away else disarm_why).append("لا أحد في البيت" if self.away else "يوجد أحد في البيت")
             except Exception as e:
-                # Fail safe: when presence cannot be measured (Wi-Fi down, jammed, interface
-                # without address) count it as "nobody home", and still apply the schedule.
-                # Before, the error left this function and the schedule was not applied either.
-                self.away = True
+                # Fail safe with the same grace as a phone that stops answering: a failed check
+                # (Wi-Fi down, jammed, interface without address) is no sighting, so once no
+                # phone has been seen for away_minutes the house counts as empty (and the
+                # schedule still applies). One failed check used to arm at once: every short
+                # Wi-Fi drop armed and disarmed again, and could switch on a camera the owner
+                # had switched off.
                 self.probe_error = str(e)
-                log.warning("presence check failed (%s): treated as nobody home", e)
-                arm_why.append("تعذّر فحص وجود الهواتف")
+                log.warning("presence check failed (%s): phones count as away after %d min unseen",
+                            e, away_s // 60)
+            now = time.time()
+            with self._lock:
+                home = any(now - self.devices.get(d["mac"], {}).get("last_seen", 0) < away_s for d in devs)
+            self.away = not home
+            if self.away:
+                arm_why.append("تعذّر فحص وجود الهواتف" if self.probe_error else "لا أحد في البيت")
+            else:
+                disarm_why.append("يوجد أحد في البيت")
             signals.append(self.away)
         else:
             self.away = None
+            self.probe_error = None      # presence is not in use: an old failure means nothing
         fresh, self._fresh_config = self._fresh_config, False
         if not signals:
+            # no rule left: nothing will arm again, so whatever a rule started (an alert pause)
+            # must end here, or it would last until someone happened to press a button
             self.last_desired = None
+            if self.on_no_rules:
+                self.on_no_rules()
             return
         desired = any(signals)
         if self.last_desired is None:

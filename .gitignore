@@ -7,6 +7,9 @@ _private/
 # ---- camera output: anything that can show people ---------------------------------------
 *.mp4
 *.h264
+*.ts
+*.rot.tmp
+*.remux.tmp
 *.mjpeg
 *.mkv
 *.avi
@@ -28,6 +31,8 @@ settings.json
 state.json
 features.json
 pending.json
+cam2.json
+field.conf
 report_state.json
 intel_state.json
 evidence.log

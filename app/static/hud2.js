@@ -440,7 +440,9 @@
       const c = (await api('/api/evidence/verify', {})).chain;
       el.dataset.hold = '1'; setTimeout(() => { delete el.dataset.hold; }, 20000);
       el.innerHTML = c.ok
-        ? '<span class="ok u">CHAIN INTACT</span> // ' + c.records + ' ENTRIES' + (c.first ? ' // ' + stamp(c.first) + ' → ' + stamp(c.last) : '') + '<br>HEAD ' + esc(c.head)
+        ? '<span class="ok u">CHAIN INTACT</span> // ' + c.records + ' ENTRIES' + (c.first ? ' // ' + stamp(c.first) + ' → ' + stamp(c.last) : '') +
+          (c.torn_lines && c.torn_lines.length ? ' // UNREADABLE LINE' + (c.torn_lines.length > 1 ? 'S ' : ' ') + c.torn_lines.map((n) => esc(n)).join(', ') + ' (THE NEXT RECORD LINKS OVER IT: NO RECORD MISSING)' : '') +
+          '<br>HEAD ' + esc(c.head)
         : '<span class="bad u">CHAIN BROKEN</span>' +
           (c.breaks && c.breaks.length ? ' AT LEDGER LINE' + (c.breaks.length > 1 ? 'S ' : ' ') + c.breaks.map((b) => esc(b.line)).join(', ') : '') +
           (c.problems && c.problems.length ? ' // ' + c.problems.map((p) => esc(p).toUpperCase()).join(' // ') : '') +

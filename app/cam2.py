@@ -97,7 +97,7 @@ DEFAULTS = {
     "source": "auto",         # "usb", "rtsp", or auto: rtsp when "host" is set, else usb
     "name": "",               # shown on the page; default: the webcam's name or "RTSP <host>"
     # --- network camera (rtsp) ---
-    "host": "",               # e.g. 192.0.2.83: give the camera a fixed address in the router
+    "host": "",               # e.g. 192.0.2.10: give the camera a fixed address in the router
     "port": 554,
     "user": "",               # the camera account (Tapo app: Advanced Settings > Camera Account)
     "password": "",           # set with: sudo picamctl camera2

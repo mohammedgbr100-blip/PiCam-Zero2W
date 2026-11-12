@@ -91,8 +91,8 @@ EOF
     H=""; NORESTART=""
     for a in "${@:2}"; do case "$a" in --no-restart) NORESTART=1 ;; *) H="$a" ;; esac; done
     if [ -n "$H" ]; then echo "Camera address: $H"
-    else read -r -p "Camera address (fixed IP from the router, e.g. 192.0.2.83): " H; fi
-    [[ "$H" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "not an address: an IP such as 192.0.2.83" >&2; exit 1; }
+    else read -r -p "Camera address (fixed IP from the router, e.g. 192.0.2.10): " H; fi
+    [[ "$H" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "not an address: an IP such as 192.0.2.10" >&2; exit 1; }
     read -r -p "Camera account user (Tapo app: Advanced Settings > Camera Account): " U
     IFS= read -r -s -p "Camera account password: " P; echo
     read -r -p "Name on the page [TAPO]: " N

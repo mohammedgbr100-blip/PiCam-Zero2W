@@ -552,7 +552,12 @@
     p.className = 'btn ' + (st.camera_on ? 'btn-danger' : 'btn-pri');
     $('b-snap').disabled = S.busy || !st.camera_on;
     for (const b of $('modes').children) { b.classList.toggle('on', b.dataset.mode === st.mode); b.disabled = S.busy; }
-    $('k-mode').textContent = { off: 'OFF', motion: 'MOTION', continuous: 'CONT' }[st.mode] || st.mode;
+    const km = $('k-mode');
+    km.textContent = { off: 'OFF', motion: 'MOTION', continuous: 'CONT' }[st.mode] || st.mode;
+    if (st.alerts_paused) {                // paused by automation (someone home): recording goes on
+      const w = document.createElement('span'); w.className = 'warn'; w.textContent = ' · ALERTS PAUSED';
+      km.appendChild(w);
+    }
   }
   function render() {
     const st = S.st; if (!st) return;
@@ -783,8 +788,10 @@
     if (sch.enabled) parts.push('SCHEDULE ' + (a.schedule_active ? '<span class="ok">IN WINDOW</span>' : 'OUT OF WINDOW'));
     if (pr.enabled && pr.devices.length) parts.push('PRESENCE ' + (a.away === null ? 'PROBING' : a.away ? '<span class="warn">NOBODY HOME</span>' : '<span class="ok">HOME</span>'));
     if (a.armed_by_rules !== null && parts.length) parts.push('RULES → ' + (a.armed_by_rules ? 'ARM' : 'DISARM'));
+    if (a.alerts_paused) parts.push('<span class="warn">ALERTS PAUSED</span> (RECORDING GOES ON; CAMERA MOVED / COVERED ALERTS STILL SENT)');
     $('auto-status').innerHTML = parts.length ? parts.join(' · ') : '<span class="dim">AUTO-ARM INACTIVE</span>';
     if (a.error) $('auto-status').innerHTML += '<br><span class="warn">' + esc(a.error) + '</span>';
+    if (a.probe_error) $('auto-status').innerHTML += '<br><span class="warn">PRESENCE CHECK FAILED: ' + esc(a.probe_error) + '</span>';
     $('auto-sub').textContent = (sch.enabled || (pr.enabled && pr.devices.length)) ? 'ACTIVE' : 'INACTIVE';
     const box = $('pr-devices'); box.textContent = '';
     if (!pr.status.length) box.innerHTML = '<span class="dim">NO DEVICES</span>';

@@ -24,10 +24,13 @@ Locked files are skipped by retention and cannot be deleted from the web page.
 """
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import threading
 import time
+
+log = logging.getLogger("picam.evidence")
 
 GENESIS = "0" * 64
 
@@ -52,20 +55,43 @@ def file_sha256(path, pause=0.004):
 
 
 def _record(line):
-    """Parse one ledger line; None when it is not a well-formed record."""
+    """Parse one ledger line; None when it is not a well-formed record. NaN, infinite numbers
+    and deep nesting are not JSON PiCam writes: a line with them is unreadable, never a crash
+    at start-up (the ledger is append-only, so only root could remove such a line)."""
     try:
-        rec = json.loads(line)
-    except ValueError:
+        rec = json.loads(line, parse_constant=_reject_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError):
         return None
     if not isinstance(rec, dict):
         return None
     try:
-        int(rec["seq"]), str(rec["h"]), str(rec["prev"]), str(rec["op"])
+        if not isinstance(rec["seq"], int) or isinstance(rec["seq"], bool) or rec["seq"] < 1:
+            return None
+        str(rec["h"]), str(rec["prev"]), str(rec["op"])
         if not isinstance(rec.get("file"), (str, type(None))):
             return None
     except (KeyError, TypeError, ValueError):
         return None
     return rec
+
+
+def _reject_constant(name):
+    raise ValueError("not allowed in the ledger: " + name)
+
+
+def _finite_float(text):
+    v = float(text)
+    if v != v or v in (float("inf"), float("-inf")):
+        raise ValueError("not a finite number: " + text[:20])
+    return v
+
+
+def _glued(line):
+    """True when an unreadable line ends in a complete record: something without a newline
+    was written before it, and the record (written by the service) is hidden in the line.
+    Such a line is never a harmless torn line."""
+    i = line.rfind(b'{"seq":')
+    return i > 0 and _record(line[i:]) is not None
 
 
 class Evidence:
@@ -93,6 +119,8 @@ class Evidence:
         lines = raw.split(b"\n")
         torn = None                 # a last line without newline that is not a record
         bad = []
+        since_good = []             # unreadable lines after the last good record
+        harmless = set()            # unreadable lines the next record links straight over
         ledger_locks = {}
         for n, line in enumerate(lines, 1):
             if not line.strip():
@@ -100,9 +128,15 @@ class Evidence:
             rec = _record(line)
             if rec is None:
                 bad.append(n)
-                if n == len(lines) and not raw.endswith(b"\n"):
-                    torn = n
+                glued = _glued(line)
+                if not glued:                 # a line hiding a record is damage, always
+                    since_good.append(n)
+                if n == len(lines) and not raw.endswith(b"\n") and not glued:
+                    torn = n                  # a real torn line gets a repair record below
                 continue
+            if since_good and rec["prev"] == self.head and rec["seq"] == self.seq + 1:
+                harmless.update(since_good)   # they hid no record (a line torn by a power cut)
+            since_good = []
             op, name = rec["op"], rec.get("file")
             self.seq, self.head = int(rec["seq"]), str(rec["h"])
             if op == "repair":
@@ -127,7 +161,7 @@ class Evidence:
                     self.repaired.append(torn)
             except OSError:
                 pass
-        unrepaired = [n for n in bad if n not in self.repaired]
+        unrepaired = [n for n in bad if n not in self.repaired and n not in harmless]
         self.damaged = unrepaired[0] if unrepaired else None
         # locks: the file, plus every lock the ledger says is still on (so a lost or edited
         # locks file can never quietly unlock evidence)
@@ -151,8 +185,17 @@ class Evidence:
                    "size": size, "sha": sha, "prev": self.head}
             rec.update(extra or {})
             rec["h"] = _digest(rec)
-            with open(self.path, "a") as f:
-                f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+            line = (json.dumps(rec, separators=(",", ":")) + "\n").encode()
+            with open(self.path, "a+b") as f:   # append-only (chattr +a) allows this
+                f.seek(0, os.SEEK_END)
+                if f.tell():
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":
+                        # someone else wrote part of a line: start ours on a line of its own,
+                        # so it can never be glued to that and hidden
+                        log.warning("evidence: the ledger did not end with a newline before record %d", rec["seq"])
+                        line = b"\n" + line
+                f.write(line)
                 f.flush()
                 os.fsync(f.fileno())
             self.seq, self.head = rec["seq"], rec["h"]
@@ -234,11 +277,18 @@ class Evidence:
     def verify_chain(self):
         """Recompute every link and report every break (not only the first). The chain must
         also end where this service last wrote it: a log that is missing, shorter, or ends in
-        another hash than the one in memory was replaced or cut while PiCam ran."""
+        another hash than the one in memory was replaced or cut while PiCam ran. Records that
+        another writer appended after this service's last one are therefore a failure too.
+        The scan holds the lock: a seal from this service waits for it (the file is small and
+        read once) instead of making the end check fail."""
         with self.lock:
-            want_seq, want_head = self.seq, self.head
-        prev, n, first, last = GENESIS, 0, None, None
-        breaks, repaired, pending = [], [], None
+            return self._verify_chain_locked()
+
+    def _verify_chain_locked(self):
+        want_seq, want_head = self.seq, self.head
+        # prev / seq_now: hash and seq of the last readable record; count: readable records
+        prev, seq_now, count, first, last = GENESIS, 0, 0, None, None
+        breaks, repaired, torn, pending = [], [], [], []
         missing = False
         try:
             with open(self.path, "rb") as f:
@@ -247,41 +297,56 @@ class Evidence:
                         continue
                     rec = _record(line)
                     if rec is None:
-                        pending = i                       # unreadable: a repair may follow
+                        pending.append((i, _glued(line)))  # unreadable: what follows tells
                         continue
-                    linked = rec["prev"] == prev and int(rec["seq"]) == n + 1
+                    seq = rec["seq"]
+                    linked = rec["prev"] == prev and seq == seq_now + 1
                     selfok = rec["h"] == _digest(rec)
                     after_gap = False
-                    if pending is not None:
-                        if rec["op"] == "repair" and rec.get("damaged_line") == pending and linked and selfok:
-                            repaired.append(pending)
+                    if pending:
+                        if linked and selfok and not any(g for _, g in pending):
+                            # the next record links straight to the last good one, so these
+                            # lines hid no record (torn by a power cut; 2.2 also writes a repair
+                            # record that names the line it closed)
+                            for p, _ in pending:
+                                named = rec["op"] == "repair" and rec.get("damaged_line") == p
+                                (repaired if named else torn).append(p)
                         else:
-                            # the record after an unreadable line cannot link to it: that is
-                            # the same break, reported once
-                            breaks.append({"line": pending, "reason": "unreadable"})
-                            after_gap = True
-                        pending = None
+                            # the record after unreadable lines cannot link across them, or a
+                            # record is hidden in one of them: one break per line, the link
+                            # itself not counted again
+                            breaks.extend({"line": p, "reason": "record hidden in a damaged line" if g
+                                           else "unreadable"} for p, g in pending)
+                            after_gap = not linked
+                        pending = []
                     if not selfok:
-                        breaks.append({"line": i, "seq": rec.get("seq"), "reason": "record altered"})
+                        breaks.append({"line": i, "seq": seq, "reason": "record altered"})
                     elif not linked and not after_gap:
-                        breaks.append({"line": i, "seq": rec.get("seq"), "reason": "chain link"})
-                    prev, n = rec["h"], n + 1             # resync on the record as it is
+                        breaks.append({"line": i, "seq": seq, "reason": "chain link"})
+                    # resync on the record's own number: one gap is one break, not a break for
+                    # every record after it
+                    prev, seq_now = rec["h"], seq
+                    count += 1
                     first = first or rec.get("t")
                     last = rec.get("t")
-            if pending is not None:
-                breaks.append({"line": pending, "reason": "unreadable"})
+            # unreadable lines at the very end: no record follows to show they hid nothing (a
+            # line torn by a power cut gets its repair record at the next start)
+            breaks.extend({"line": p, "reason": "record hidden in a damaged line" if g else "unreadable"}
+                          for p, g in pending)
         except OSError:
             missing = True
         problems = []
         if missing and want_seq:
             problems.append("ledger missing")
-        if n < want_seq:
-            problems.append(f"ledger shorter than written ({n} of {want_seq} records)")
+        elif seq_now < want_seq:
+            problems.append(f"ledger shorter than written ({seq_now} of {want_seq} records)")
         elif want_seq and prev != want_head:
+            # also when valid records follow: they were not written by this service
             problems.append("ledger does not end with the last record this service wrote")
         ok = not breaks and not problems
-        return {"ok": ok, "records": n, "head": prev, "broken": breaks[0] if breaks else None,
-                "breaks": breaks, "repaired_lines": repaired, "problems": problems,
+        return {"ok": ok, "records": count, "last_seq": seq_now, "head": prev,
+                "broken": breaks[0] if breaks else None, "breaks": breaks,
+                "repaired_lines": repaired, "torn_lines": torn, "problems": problems,
                 "first": first, "last": last}
 
     def verify_file(self, name, kind="recordings"):

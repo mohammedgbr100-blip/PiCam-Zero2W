@@ -23,7 +23,7 @@ The config can also be loaded from another path with the `PICAM_CONFIG` environm
 |---|---|---|
 | `port` | `9000` | HTTP port |
 | `user` | `"admin"` | web login name |
-| `password` | `""` | web password. Empty = only programs on the Pi can use the API. Change with `sudo picamctl passwd` |
+| `password` | `""` | web password. Empty = nobody can log in (the page and every action are refused); programs on the Pi can still read metadata (`localhost_read`) and API tokens keep their scopes. install.sh sets a random one. Change with `sudo picamctl passwd` |
 | `localhost_read` | `true` | programs on the Pi may read status and other metadata without logging in; `false`: they must log in like everyone. Never more than metadata (before 2.2 a missing key meant full trust; install.sh now writes the key). |
 | `api_tokens` | `[]` | `[{"name", "sha256", "scopes"}]`, see [API.md](API.md#token-scopes) |
 

@@ -1,6 +1,40 @@
 # Changelog
 
-## 2.2.1 (not deployed yet)
+## 2.2.2 (not released yet)
+
+Fixes from the independent review of the 2.2 security changes, and preparation for a public
+repository.
+
+**Security**
+- Presence: a failed phone check no longer counts as "nobody home" at once. It counts as no
+  sighting, so the house is empty only after `away_minutes` without one (a long outage or
+  jamming still arms). Before, every short Wi-Fi drop armed and disarmed again and could switch
+  on a camera the owner had switched off.
+- Alert pause: it ends when no schedule or presence rule is left (it could last until someone
+  pressed a button); the page shows ALERTS PAUSED; a camera moved or covered is alerted even
+  during a pause (sudden darkness stays paused: switching off the light looks the same).
+- Requests: a POST body that cannot be used (not JSON, not an object, cut short, too large,
+  chunked, NaN or infinite numbers, very long integers, deep nesting) is answered 400 and
+  nothing is done; a request whose head was cut off by the 15 s deadline never runs;
+  `/api/camera` needs a real `true` or `false` (a missing or broken body used to turn the
+  camera off).
+- Evidence ledger: one damaged line is one break (it was reported as a break for every later
+  record); every damaged line is reported; an unreadable line that the next record links
+  straight over hid nothing and shows as a torn line, not a break (lines torn under 2.1 no
+  longer fail every check); a record is never written onto a partial line, and a record hidden
+  in a damaged line is always a break; verification holds the ledger lock, so a seal during a
+  check cannot fail it while records appended by anyone else still do; a line with NaN,
+  infinite numbers or deep nesting can no longer stop the service at start-up.
+
+**Changed**
+- Example addresses in code, docs and tests are documentation addresses (192.0.2.0/24); no
+  address of a real network is built in. `picam-netmode` reads the network in use at setup and
+  keeps everything in `/etc/picam/field.conf`; its return timer runs the script itself and it
+  refuses to switch when the timer cannot be set.
+- SECURITY.md: threat model, where secrets are kept, known limitations; README: field mode and
+  USB webcam marked experimental.
+
+## 2.2.1 (2026-11-12)
 
 **Added**
 - CAM-02 heat guard: before the thermal governor has to slow CAM-01 down, CAM-02 is switched
