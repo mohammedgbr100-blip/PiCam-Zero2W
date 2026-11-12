@@ -8,6 +8,7 @@
 #   picamctl status                        show status (JSON)
 #   sudo picamctl passwd                   change the web UI password
 #   sudo picamctl config KEY VALUE         change a setting (e.g. hflip true) and restart
+#   sudo picamctl camera2 [ADDRESS]        set up a network camera (RTSP, e.g. Tapo) as CAM-02
 # Changing commands log in with the web UI account from the config, which only root
 # and the picam service can read; status is allowed from this machine without login.
 CONF=/etc/picam/config.json
@@ -62,6 +63,30 @@ except ValueError: pass
 c[k] = v; json.dump(c, open(p, "w"), indent=2); print(f"{k} = {v!r}")
 EOF
     systemctl restart picam ;;
+  camera2)
+    # The password is read without echo and handed to Python in the environment (only root
+    # can read it there), never as an argument. --no-restart: save only.
+    [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
+    H=""; NORESTART=""
+    for a in "${@:2}"; do case "$a" in --no-restart) NORESTART=1 ;; *) H="$a" ;; esac; done
+    if [ -n "$H" ]; then echo "Camera address: $H"
+    else read -r -p "Camera address (fixed IP from the router, e.g. 192.0.2.83): " H; fi
+    [[ "$H" =~ ^[0-9A-Za-z.-]+$ ]] || { echo "not an address: an IP such as 192.0.2.83" >&2; exit 1; }
+    read -r -p "Camera account user (Tapo app: Advanced Settings > Camera Account): " U
+    read -r -s -p "Camera account password: " P; echo
+    read -r -p "Name on the page [TAPO]: " N
+    [ -n "$H" ] && [ -n "$U" ] && [ -n "$P" ] || { echo "address, user and password are all needed" >&2; exit 1; }
+    PICAM_C2H="$H" PICAM_C2U="$U" PICAM_C2P="$P" PICAM_C2N="${N:-TAPO}" python3 - "$CONF" <<'EOF'
+import json, os, sys
+p = sys.argv[1]; c = json.load(open(p))
+cam = c["cam2"] if isinstance(c.get("cam2"), dict) else {}
+cam.update({"source": "rtsp", "host": os.environ["PICAM_C2H"], "user": os.environ["PICAM_C2U"],
+            "password": os.environ["PICAM_C2P"], "name": os.environ["PICAM_C2N"]})
+c["cam2"] = cam
+json.dump(c, open(p, "w"), indent=2)
+EOF
+    echo "camera 2 saved: $H (the password is in $CONF, readable by root and the service only)"
+    [ -n "$NORESTART" ] || systemctl restart picam ;;
   url)       echo "http://$(hostname -I | awk '{print $1}'):${PORT}/" ;;
-  *)         sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *)         sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

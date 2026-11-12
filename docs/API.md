@@ -50,8 +50,11 @@ Then `sudo systemctl restart picam`.
 |---|---|---|
 | `GET /` | login | the web page |
 | `GET /static/<file>` | login | CSS, JS, fonts (cached for a year; the page adds `?v=` on change) |
-| `GET /stream.mjpg` | login | live MJPEG stream (max 8 viewers) |
+| `GET /stream.mjpg` | login | live MJPEG stream (max 8 viewers, both cameras together) |
 | `GET /snapshot.jpg` | login | current frame of the recording stream (full video size, timestamp, upright); `?src=preview` for the small preview frame; 503 when the camera is off |
+| `GET /stream2.mjpg` | login | CAM-02 live MJPEG (a webcam's own frames; a network camera makes them only while this or `/snapshot2.jpg?src=live` is asked for); 503 when it is off |
+| `GET /stream2.mp4?s=record\|live` | login | CAM-02 network camera: its own H.264 passed through as fragmented MP4 for MediaSource (`record` = full stream, shared with the recording; `live` = small stream). Max 3 at once; 503 `{error}` when off or full |
+| `GET /snapshot2.jpg` | login | CAM-02's current frame with timestamp; `?src=live` for the frame exactly as the webcam sent it (no re-encoding, what the page's panel polls); 503 when it is off |
 | `GET /files/<recordings\|snapshots\|timelapse\|thumbs>/<name>` | login | the file; add `?dl=1` to download. Supports `Range` |
 | `HEAD` on the stream or telemetry | as GET | 200 with no body (never starts a stream) |
 
@@ -59,8 +62,8 @@ Then `sudo systemctl restart picam`.
 
 | Path | Auth | Answer |
 |---|---|---|
-| `/api/status` | token read, local | camera state, recording, disk, CPU temperature, Wi-Fi, fps, version, preset, rotation, zoom, power flags. Keys up to `time` are the stable contract; keys after it were added in 2.0 |
-| `/api/telemetry` | token read, local | Server-Sent Events, 4 per second: `t, on, mode, rec, rec_ms, rec_kind, lvl, trig, moving, event, event_s, bbox, cell, fps` (stable), then `busy, sen, zoom, gov, tamper, lit, tw`. Also `event: log` messages for the event log. Max 6 clients |
+| `/api/status` | token read, local | camera state, recording, disk, CPU temperature, Wi-Fi, fps, version, preset, rotation, zoom, power flags. Keys up to `time` are the stable contract; keys after it were added in 2.0. `cam2` (added after 2.1): the USB webcam, `{enabled, on, seen, device, name, format, size, fps_set, fps, live_fps, record, recording, recording_file, recording_seconds, motion, motion_level, last_motion, encoder, timestamp, bitrate_mbps, error, rec_error}` |
+| `/api/telemetry` | token read, local | Server-Sent Events, 4 per second: `t, on, mode, rec, rec_ms, rec_kind, lvl, trig, moving, event, event_s, bbox, cell, fps` (stable), then `busy, sen, zoom, gov, tamper, lit, tw, cam2` (`cam2`: `{on, rec, rec_ms, rec_kind, lvl, moving, event, fps}`). Also `event: log` messages for the event log. Max 6 clients |
 | `/api/events` | token read, local | last 50 event-log lines `{seq, t, kind, msg}` |
 | `/api/settings` | token read, local | `{current: {...}, options: {...}}` picture settings and allowed values |
 | `/api/capabilities` | local | presets with real fps limits, imaging ranges and profiles, zoom limits, still size |
@@ -81,7 +84,9 @@ Then `sudo systemctl restart picam`.
 |---|---|---|---|
 | `/api/camera` | token arm | `{"on": true}` | camera on/off |
 | `/api/mode` | token arm | `{"mode": "off\|motion\|continuous"}` | recording mode |
-| `/api/snapshot` | token snapshot | `{}` | save a photo, returns `{"saved": name}` |
+| `/api/snapshot` | token snapshot | `{}`, or `{"cam": 2}` for CAM-02 | save a photo, returns `{"saved": name}` (`<time>_cam2.jpg` for CAM-02; full size from a network camera) |
+| `/api/cam2/settings` | login | any of `live` (LOW/BALANCED/HIGH/MAX), `rotation`, `mirror`, `mode` (follow/off/motion/continuous), `power` (follow/on/off), `motion` (camera/pixels) | CAM-02's own settings, applied at once, saved in `<data_dir>/cam2.json`; `GET` returns them with the live modes |
+| `/api/cam2/ptz` | login | `{"move": "left\|right\|up\|down", "ms": 400}`, `{"stop": true}`, `{"presets": true}`, `{"preset": token}` | pan/tilt over ONVIF; a move stops by itself after `ms` |
 | `/api/still` | login | `{}` | full 5 MP photo; the video pauses about 4 s. 409 if busy or off |
 | `/api/settings` | login | any of `resolution, fps, rotation, mirror, quality, preview, imaging, ptz` | partial update; restarts the camera only when one of the first six changes (`RESTART_KEYS`) |
 | `/api/imaging` | login | imaging keys, or `{"preset": "STARLIGHT"}` | live, no restart |

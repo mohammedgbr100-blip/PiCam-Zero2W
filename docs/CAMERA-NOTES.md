@@ -157,6 +157,60 @@ The crop coordinates need no correction for mirror (checked live).
 `vcgencmd get_throttled` stayed `0x0` in all of these. On a weak supply the Pi reset itself
 under heavy load in earlier versions; `max_pixel_rate` exists for that case.
 
+## CAM-02: USB webcam on the Pi Zero 2 W
+
+Measured on 2026-11-11 with a Logitech C922 Pro Stream (UVC, MJPEG up to 1920x1080, 4:2:2,
+no hardware MJPEG decoder on the Pi), main camera recording 1600x1200 @15 at the same time.
+
+Memory. Of the 425 MB the Pi Zero 2 W gives Linux, 256 MB are CMA (camera and codec buffers),
+so about 170 MB are left for everything else. V4L2 capture buffers are kernel memory that cannot
+be swapped: one buffer is a whole raw frame (`sizeimage` 1.8 MB at 1280x720, 614 KB at 640x480).
+ffmpeg's V4L2 input asks for up to 256 buffers; the first live test with it ran the Pi out of
+memory and the OOM killer killed PiCam (it restarted by itself). `v4l2-ctl --stream-mmap=4`
+adds 7 MB at 1280x720 and 2 MB at 640x480, which is why `usbcam.py` uses it.
+
+CPU for 50 frames (5 s of video at 10 fps), one ffmpeg, `-benchmark` user time:
+
+| Step | 1280x720 | 640x480 |
+|---|---|---|
+| MJPEG decode only | 1.6 s | 0.6 s |
+| + 4:2:2 to 4:2:0, default (bicubic) | 6.0 s | 2.0 s |
+| + 4:2:2 to 4:2:0, `fast_bilinear` | 3.3 s | |
+| whole clip chain (decode, time stamp, `fast_bilinear`, h264_v4l2m2m) | 4.4 s | 1.5 s |
+| same with libx264 ultrafast instead (bicubic) | 15.3 s | |
+
+So recording costs about 90 % of one core at 1280x720 and 35 % at 640x480 (measured live:
+37 % at 640x480; capture with v4l2-ctl under 1 %). The colours of the clip match the webcam's
+JPEG within 1-3 levels (mean RGB, 1st/99th percentile) with either conversion.
+
+Heat and power. At 1280x720 the CPU went from 72 to 78 °C within half a minute and the thermal
+governor lowered the main camera's frame rate. In one 1280x720 run the Pi reset itself with
+nothing in the log (no OOM, no panic, not the 60 s watchdog): most likely a supply dip with the
+webcam on the Pi's USB port. 640x480 ran at 73-74 °C without the governor. Hence the default.
+
+## CAM-02 network camera (Tapo C212) on the Pi Zero 2 W
+
+Read over ONVIF on 2026-11-12 (firmware 1.5.3): stream1 H.264 2304x1296 (also 1920x1080 or
+1280x720), stream2 640x360 only, both 15 fps fixed, GOP 25, ~1.0-1.4 Mbps and 400 kbps; the SPS
+says High profile, level 5.0 (`avc1.640032`). ONVIF events: CellMotionDetector (IsMotion) and
+PeopleDetector (IsPeople), sent as "Initialized" with Value before Name; PTZ pan/tilt (no zoom,
+8 presets). At most 3 local viewers (Tapo app and RTSP together).
+
+With CAM-01 at 1600x1200 @15 the Pi already runs at 74-76 °C (governor at 78 °C, back below 70 °C).
+Measured next to the service (`measure_cam2.py`, 30 s steps, stop at 76.5 °C):
+
+| CAM-02 path | CPU of one core | Note |
+|---|---|---|
+| MJPEG from stream2 @5 fps (version 2026-11-11, always on) | ~36 % (ffmpeg) + Python | the reason for the heat |
+| MJPEG @8 or @10 fps | not run | the baseline was already at 76 °C |
+| H.264 stream2 passed through (fragmented MP4) | 2.9 % | 15 fps, 400 kbps |
+| recording stream1, copied into TS | ~3 % | always on in the new version |
+| keyframe to JPEG (photo), `-skip_frame nokey` | ~1 s burst | without it ffmpeg decoded the whole GOP: 28 s |
+
+Two ffmpeg details: the default 5 s input probing delayed a viewer's first picture to 11 s
+(`-probesize 500000 -analyzeduration 500000`: 3.7 s); and two full-size decodes at once took
+available memory from 144 to 71 MB, so decodes are one at a time and the size is read from the SPS.
+
 ## Power and SD card
 
 - Under-voltage shows in the status (`power_ok`, `power_dipped`) and is sent to Telegram.

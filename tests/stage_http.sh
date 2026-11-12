@@ -108,6 +108,30 @@ expect "ptz reset"                             200 "$(code POST /api/ptz "${B[@]
 expect "still while camera off"                409 "$(code POST /api/still "${B[@]}" -H "$J" -d '{}')"
 expect "snapshot while camera off"             409 "$(code POST /api/snapshot "${B[@]}" -H "$J" -d '{}')"
 
+echo "CAM-02 (USB webcam), camera off"
+expect "stream2 needs login"                   401 "$(code GET /stream2.mjpg)"
+expect "stream2 while off"                     503 "$(code GET /stream2.mjpg "${B[@]}")"
+expect "snapshot2 while off"                   503 "$(code GET /snapshot2.jpg "${B[@]}")"
+expect "snapshot2 live frame while off"        503 "$(code GET '/snapshot2.jpg?src=live' "${B[@]}")"
+expect "HEAD stream2 never streams"            200 "$(curl -s -o /dev/null -w '%{http_code}' -m 5 -I "${B[@]}" $API/stream2.mjpg)"
+expect "CAM-02 snapshot while off"             409 "$(code POST /api/snapshot "${B[@]}" -H "$J" -d '{"cam":2}')"
+has    "clear error text"                      'camera 2 is off'
+curl -s -m 5 $API/api/status > "$ST/out"
+has    "status has cam2"                       '"cam2": {"enabled"'
+has    "cam2 off with the main camera"         '"on": false, "seen"'
+curl -s -m 2 -N $API/api/telemetry > "$ST/out" 2>/dev/null; has "telemetry has cam2" '"cam2": {"on": false'
+expect "H.264 stream needs login"              401 "$(code GET /stream2.mp4)"
+expect "H.264 stream while off"                503 "$(code GET /stream2.mp4 "${B[@]}")"
+expect "HEAD H.264 stream never streams"       200 "$(curl -s -o /dev/null -w '%{http_code}' -m 5 -I "${B[@]}" $API/stream2.mp4)"
+expect "CAM-02 settings read"                  200 "$(code GET /api/cam2/settings "${B[@]}")"
+has    "...with the live modes"                '"MAX": {"kind": "h264"'
+expect "CAM-02 settings: bad value refused"    400 "$(code POST /api/cam2/settings "${B[@]}" -H "$J" -d '{"rotation":45}')"
+expect "CAM-02 settings saved"                 200 "$(code POST /api/cam2/settings "${B[@]}" -H "$J" -d '{"mode":"continuous","rotation":180,"mirror":true}')"
+has    "...own recording mode"                 '"mode": "continuous"'
+expect "CAM-02 settings need the account"      401 "$(code POST /api/cam2/settings -H "$J" -d '{"mode":"off"}' -H 'Authorization: Bearer nope')"
+expect "pan/tilt without a network camera"     400 "$(code POST /api/cam2/ptz "${B[@]}" -H "$J" -d '{"move":"left"}')"
+expect "CAM-02 settings cross-site refused"    403 "$(code POST /api/cam2/settings "${B[@]}" -H 'Content-Type: text/plain' -d '{"mode":"off"}')"
+
 echo "intelligence config"
 expect "tripwire saved"                        200 "$(code POST /api/intel "${B[@]}" -H "$J" -d '{"tripwires":[{"name":"door","a":[0.5,0.1],"b":[0.5,0.9]}],"loiter_s":60}')"
 has    "tripwire echoed"                       '"name": "DOOR"'
@@ -141,6 +165,7 @@ curl -s -m 5 $API/api/events > "$ST/out"
 python3 -c "import json,sys;sys.exit(0 if max(e['seq'] for e in json.load(open('$ST/out'))) > $SEQ else 1)" && echo "  ok   event numbers continue" || { echo "  FAIL event numbers restarted"; FAIL=1; }
 curl -s -m 5 "${B[@]}" $API/api/settings > "$ST/out"; has "settings survived" '"resolution": "1440x1080"'
 curl -s -m 5 "${B[@]}" $API/api/intel > "$ST/out"; has "tripwire survived" '"name": "DOOR"'
+curl -s -m 5 "${B[@]}" $API/api/cam2/settings > "$ST/out"; has "CAM-02 settings survived" '"rotation": 180'
 
 echo "login throttling"
 for i in 1 2 3 4 5 6 7 8; do code GET /api/recordings -u "admin:wrong$i" > /dev/null; done

@@ -1,6 +1,7 @@
 """Unit tests for the camera-independent PiCam modules. Run on the Pi:
     python3 tests/test_units.py        (from the repository folder)
 Uses a temporary folder; never touches the live service or its data."""
+import io
 import json
 import os
 import sys
@@ -14,6 +15,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import evidence  # noqa: E402
 import intel  # noqa: E402
 import optics  # noqa: E402
+import storage  # noqa: E402
+import cam2  # noqa: E402
 
 FAILS = []
 
@@ -268,6 +271,356 @@ with open(E.path, "a") as f:
     f.write('{"seq": 9, "t": 1, "op": "se')          # power cut in the middle of a line
 E3 = evidence.Evidence(tmp, {"recordings": rec, "snapshots": rec})
 check("a torn last line is tolerated", E3.damaged is not None and open(E.path, "rb").read().endswith(b"\n"))
+
+# ------------------------------------------------------------------ storage policy
+print("storage")
+GB = 1e9
+fl = [{"name": "a_cam2.mp4", "size": 10 * GB, "mtime": 100}, {"name": "b.jpg", "size": 1 * GB, "mtime": 50},
+      {"name": "c.mp4", "size": 10 * GB, "mtime": 300}, {"name": "d.mp4", "size": 10 * GB, "mtime": 200},
+      {"name": "e.mp4", "size": 10 * GB, "mtime": 400}]
+names = lambda p: [f["name"] for f, _ in p]                       # noqa: E731
+check("under the cap: nothing goes", storage.plan(fl, 500, 0, 45 * GB, 100 * GB, 3 * GB) == [])
+p = storage.plan(fl, 500, 0, 25 * GB, 100 * GB, 3 * GB)
+check("over the cap: oldest first, any kind", names(p) == ["b.jpg", "a_cam2.mp4", "d.mp4"] and all(w == "space" for _, w in p), str(p))
+check("locked / recording files stay", names(storage.plan(fl, 500, 0, 30 * GB, 100 * GB, 3 * GB, keep={"b.jpg", "a_cam2.mp4"}))
+      == ["d.mp4", "c.mp4"])
+check("no age limit with retention_days 0", storage.plan(fl, 10 ** 9, 0, 100 * GB, 100 * GB, 3 * GB) == [])
+p = storage.plan(fl, 250 + 86400, 1, 100 * GB, 100 * GB, 3 * GB)
+check("age limit when set", names(p) == ["b.jpg", "a_cam2.mp4", "d.mp4"] and all(w == "age" for _, w in p), str(p))
+check("low free space deletes until enough is free",
+      names(storage.plan(fl, 500, 0, 100 * GB, 1 * GB, 12 * GB)) == ["b.jpg", "a_cam2.mp4"])
+check("policy text", "no age limit" in storage.describe(0, 40) and "7 days" in storage.describe(7, 40))
+
+# ------------------------------------------------------------------ cam2 (CAM-02, no camera needed)
+print("cam2")
+LIST = """[video4linux2,v4l2 @ 0x55d0c] Compressed:       mjpeg :          Motion-JPEG : 1280x720 640x480 1920x1080 320x240
+[video4linux2,v4l2 @ 0x55d0c] Raw       :     yuyv422 :           YUYV 4:2:2 : 640x480 1280x720 320x240
+[video4linux2,v4l2 @ 0x55d0c] Raw       :     nv12 :      Y/UV 4:2:0 : {32-1920, 2}x{32-1080, 2}
+/dev/video1: Immediate exit requested"""
+fm = cam2.parse_formats(LIST)
+check("format list parsed", fm.get("mjpeg") == [(1280, 720), (640, 480), (1920, 1080), (320, 240)]
+      and fm.get("yuyv422") == [(640, 480), (1280, 720), (320, 240)], str(fm))
+check("stepwise sizes are not misread", fm.get("nv12") == [])
+check("MJPEG chosen, exact size", cam2.pick_mode(fm, 1280, 720) == ("mjpeg", (1280, 720)))
+check("largest size that fits", cam2.pick_mode(fm, 1024, 768) == ("mjpeg", (640, 480)))
+check("nothing fits: smallest", cam2.pick_mode({"mjpeg": [(1920, 1080)]}, 640, 480) == ("mjpeg", (1920, 1080)))
+check("raw-only webcam kept at 640x480", cam2.pick_mode({"yuyv422": [(1280, 720), (640, 480)]}, 1280, 720)
+      == ("yuyv422", (640, 480)))
+check("format preference honoured", cam2.pick_mode(fm, 1280, 720, "yuyv") == ("yuyv422", (640, 480)))
+check("no usable format", cam2.pick_mode({"h264": [(1280, 720)]}, 1280, 720) == (None, None))
+check("unreadable list: just try MJPEG", cam2.pick_mode({}, 800, 600) == ("mjpeg", (800, 600)))
+uc = cam2.cam2_config({"usb_camera": {"fps": 99, "width": 640, "junk": 1}})
+check("config merged and clamped", uc["fps"] == 30 and uc["width"] == 640 and "junk" not in uc and uc["enabled"])
+check("usb_camera: false switches it off", not cam2.cam2_config({"usb_camera": False})["enabled"])
+bad = cam2.cam2_config({"usb_camera": {"fps": "fast"}})
+check("a broken usb_camera value switches CAM-02 off, no crash", not bad["enabled"] and "_error" in bad)
+
+
+def jpeg_bytes(w=320, h=180, shade=90):
+    b = io.BytesIO()
+    Image.new("RGB", (w, h), (shade, shade, shade)).save(b, "JPEG", quality=80)
+    return b.getvalue()
+
+
+j1, j2 = jpeg_bytes(shade=60), jpeg_bytes(shade=200)
+sp = cam2.JpegSplitter()
+check("two frames in one read", sp.feed(b"junk" + j1 + j2) == [j1, j2])
+half = len(j1) // 2
+check("frame split across reads", sp.feed(j1[:half]) == [] and sp.feed(j1[half:]) == [j1])
+got = sp.feed(j2 + j1[:10])
+check("next frame start held back", got == [j2] and sp.feed(j1[10:]) == [j1])
+check("a cut-off frame is dropped, not glued to the next", cam2.JpegSplitter().feed(j1[:200] + j2) == [j2])
+check("zero padding after a frame is removed",
+      cam2.JpegSplitter().feed(j1 + b"\x00" * 50 + j2 + b"\x00" * 20) == [j1, j2])
+
+pc = cam2.FramePacer(10)
+out = []
+for k in range(20):
+    out += pc.push(k * 0.1 + 0.003 * (k % 3), k)       # 10 fps with a little jitter
+check("pacer: same rate in and out", out == list(range(19)), str(out))
+pc = cam2.FramePacer(10)
+out = []
+for k in range(40):
+    out += pc.push(k / 30.0, k)                         # camera at 30 fps, clip at 10
+check("pacer: drops extra frames", 12 <= len(out) <= 14, str(len(out)))
+pc = cam2.FramePacer(10)
+pc.push(0.0, "a")
+check("pacer: repeats across a gap", pc.push(1.0, "b") == ["a"] * 10)
+pc = cam2.FramePacer(10, max_gap_s=2)
+pc.push(0.0, "a")
+check("pacer: a long gap is not filled", len(pc.push(60.0, "b")) == 20 and pc.push(60.1, "c") == ["b"])
+
+sg = cam2.small_gray(jpeg_bytes(1280, 720))
+check("motion image about 160 wide", sg is not None and 150 <= sg.shape[1] <= 170 and sg.dtype == np.int16,
+      str(None if sg is None else sg.shape))
+check("bad JPEG gives no motion image", cam2.small_gray(b"\xff\xd8junk") is None)
+cmd = " ".join(cam2.record_cmd("/x.ts", 10, "h264_v4l2m2m", 1500000, ("/f.ttf", 24, 1731312000.5)))
+check("record command: timestamp from capture time, TS output",
+      "%{pts\\:localtime\\:1731312000.500}" in cmd and "-f mpegts /x.ts" in cmd and "h264_v4l2m2m" in cmd
+      and "scale=flags=fast_bilinear,format=yuv420p" in cmd, cmd)
+check("record command: CPU encoder", "libx264" in cam2.record_cmd("/x.ts", 10, "libx264", 1500000))
+cm, cr = cam2.capture_cmds("/dev/video1", "mjpeg", (1280, 720), 10), cam2.capture_cmds("/dev/video1", "yuyv422", (640, 480), 10)
+check("capture: MJPEG straight from v4l2-ctl with 4 buffers",
+      len(cm) == 1 and cm[0][0] == "v4l2-ctl" and "--stream-mmap=4" in cm[0] and "--stream-to=-" in cm[0]
+      and "--set-fmt-video=width=1280,height=720,pixelformat=MJPG" in cm[0] and "--set-parm=10" in cm[0], str(cm))
+check("capture: raw YUYV compressed by a second process",
+      len(cr) == 2 and "pixelformat=YUYV" in cr[0][3] and cr[1][0] == "ffmpeg" and "640x480" in cr[1]
+      and cr[1][-3:] == ["-f", "mjpeg", "pipe:1"], str(cr))
+
+
+class FakeLive:
+    def __init__(self):
+        self.frame, self.count = None, 0
+
+    def write(self, b):
+        self.frame, self.count = b, self.count + 1
+
+    def wake(self):
+        pass
+
+
+class FakeClip:
+    made = []
+
+    def __init__(self, path, name, kind, fps, cmd):
+        self.path, self.name, self.kind, self.cmd = path, name, kind, cmd
+        self.started, self.frames, self.dead = time.monotonic(), 0, False
+        open(path, "wb").close()
+        FakeClip.made.append(self)
+
+    def push(self, t, f):
+        self.frames += 1
+
+    def alive(self):
+        return not self.dead
+
+
+usbdir = os.path.join(tmp, "usb")
+real_clip, cam2.Clip = cam2.Clip, FakeClip
+try:
+    ucfg = {"pre_seconds": 5, "post_seconds": 10, "segment_minutes": 10, "motion_pixel_threshold": 25,
+            "motion_fraction": 0.012, "timestamp": True, "usb_camera": {"encoder": "auto"}}
+    logged = []
+    U = cam2.Cam2(ucfg, FakeLive(), usbdir, usbdir, usbdir, lambda: True, lambda: "motion",
+                         lambda k, m="": logged.append((k, m)))
+    U.font = U.font or "/f.ttf"
+    U._enc = U._encoders()
+    U.on, U.size = True, (320, 180)
+    t = time.monotonic()                                # CAM-02 times are monotonic
+    for k in range(30):
+        U._pre.append((t - 3 + k * 0.1, j1))
+    U._recording_step(t, True, "motion")
+    c1 = U.clip
+    check("motion opens a CAM-02 clip with pre-roll", c1 is not None and c1.kind == "motion"
+          and U.recording_file.endswith("_motion_cam2.mp4") and c1.frames == 30
+          and os.path.exists(os.path.join(usbdir, U.recording_file + ".jpg")))
+    check("first clip: hardware encoder with timestamp", "h264_v4l2m2m" in c1.cmd and any("drawtext" in a for a in c1.cmd)
+          and "-num_output_buffers" in c1.cmd)
+    U._motion_m = t
+    U._recording_step(t + 5, False, "motion")
+    check("kept open during post_seconds", U.clip is c1)
+    U._recording_step(t + 11, False, "motion")
+    check("closed after post_seconds, queued to finish", U.clip is None and U._fin_n == 1 and U.recording_file is None)
+    U._recording_step(t + 12, False, "continuous")
+    c2 = U.clip
+    check("continuous opens at once", c2 is not None and c2.kind == "continuous" and c2.name != c1.name)
+    U._recording_step(t + 12 + 601, False, "continuous")
+    check("continuous segment rotates", U.clip is not None and U.clip is not c2 and U._fin_n == 2)
+    U._recording_step(t + 700, True, "off")
+    check("mode off closes", U.clip is None and U._fin_n == 3)
+    seen = []
+    for _ in range(3):                                  # each clip dies at once: next encoder
+        U._recording_step(time.monotonic(), True, "motion")
+        seen.append((U._enc[U._enc_i], U.clip.cmd))
+        U.clip.dead = True
+        U._recording_step(time.monotonic(), True, "motion")
+    check("a failing encoder steps down: no timestamp, then libx264",
+          U._enc_i == 3 and "drawtext" not in " ".join(seen[1][1]) and "libx264" in seen[2][1], str([s[0] for s in seen]))
+    U._recording_step(time.monotonic(), True, "off")
+    U._enc_down_at -= 2000                              # 30+ minutes later
+    U._recording_step(time.monotonic(), True, "motion")
+    check("the best encoder is tried again after 30 minutes",
+          U._enc_i == 0 and "h264_v4l2m2m" in U.clip.cmd and any("drawtext" in a for a in U.clip.cmd))
+    check("events logged as CAM2", any(k == "REC" and m.startswith("CAM2 start") for k, m in logged))
+finally:
+    cam2.Clip = real_clip
+
+# ------------------------------------------------------------------ cam2: network camera (RTSP), no camera needed
+print("cam2 rtsp")
+rc = cam2.cam2_config({"cam2": {"host": "192.0.2.83", "user": "cam", "password": "p@ss:w/rd'x"}})
+check("host set: network camera, live at 5 fps", rc["enabled"] and rc["source"] == "rtsp"
+      and rc["record_stream"] == "stream1" and rc["fps"] == 5)
+check("an fps from the config is kept", cam2.cam2_config({"cam2": {"host": "1.2.3.4", "fps": 8}})["fps"] == 8)
+url = cam2.rtsp_url(rc, "stream1")
+check("address with the login escaped", url == "rtsp://cam:p%40ss%3Aw%2Frd%27x@192.0.2.83:554/stream1", url)
+check("address to show has no login", cam2.rtsp_url(rc, "stream2", secret=False) == "rtsp://192.0.2.83:554/stream2")
+check("login hidden in error texts", cam2.redact(url + ": 401 Unauthorized") == "rtsp://***@192.0.2.83:554/stream1: 401 Unauthorized")
+check("a bad host switches CAM-02 off", not cam2.cam2_config({"cam2": {"source": "rtsp", "host": "a b"}})["enabled"])
+check("the older usb_camera key still works", cam2.cam2_config({"usb_camera": {"width": 320}})["width"] == 320
+      and cam2.cam2_config({"usb_camera": {}})["source"] == "usb")
+sec = os.path.join(tmp, "secret")
+os.makedirs(sec)
+inp = cam2.rtsp_input(url, sec)
+cf = inp[inp.index("-i") + 1]
+body = open(cf).read()
+check("address kept in a private file, not on the command line",
+      not any("rtsp://" in a for a in inp) and url in body and "option rtsp_transport tcp" in body
+      and (os.stat(cf).st_mode & 0o077) == 0, str(inp))
+live = cam2.rtsp_live_cmds(inp, 10)[0]
+recc = cam2.rtsp_record_cmds(inp)[0]
+check("live: small stream made into MJPEG", live[-3:] == ["-f", "mjpeg", "pipe:1"] and "fps=10" in live)
+check("recording: the camera's H.264 copied into TS",
+      "copy" in recc and recc[-1] == "pipe:1" and "mpegts" in recc and "-an" not in recc and "0:v:0" in recc)
+
+
+def tsp(pid, start=False, key=False, fill=0):
+    """One 188-byte TS packet; key=True sets the random access flag as ffmpeg does for keyframes."""
+    h = bytes([0x47, (0x40 if start else 0) | (pid >> 8 & 0x1F), pid & 0xFF])
+    if key:
+        return h + bytes([0x30, 1, 0x40]) + bytes([fill]) * 182
+    return h + bytes([0x10]) + bytes([fill]) * 184
+
+
+PAT, PMT = tsp(0, True), tsp(cam2.TS_PMT_PID, True)
+K = lambda n: tsp(cam2.TS_VIDEO_PID, True, True, n)        # noqa: E731
+P = lambda n: tsp(cam2.TS_VIDEO_PID, False, False, n)      # noqa: E731
+ring = cam2.TsRing(3)
+check("no clip start before a keyframe", ring.feed(PAT + PMT + P(9), 0.0) and ring.head() is None)
+ring.feed(K(1) + P(1) + P(1), 0.0)
+ring.feed(K(2) + P(2), 2.0)
+whole = K(3) + P(3)
+got = ring.feed(b"\x00\x01" + whole[:100], 4.0) + ring.feed(whole[100:], 4.0)
+check("packets cut whole across reads, out-of-step bytes skipped", got == whole)
+check("pre-roll keeps the run that starts before keep_s", [r[0] for r in ring.runs] == [0.0, 2.0, 4.0])
+ring.feed(K(4) + P(4), 6.0)
+check("older runs dropped", [r[0] for r in ring.runs] == [2.0, 4.0, 6.0] and ring.keyframes == 4)
+hd = ring.head()
+check("clip head: PAT, PMT, then from a keyframe", hd[:376] == PAT + PMT and hd[376:564] == K(2) and len(hd) == 376 + 6 * 188)
+check("next part starts at the latest keyframe", ring.head(latest=True) == PAT + PMT + K(4) + P(4))
+
+rdir = os.path.join(tmp, "rtsp")
+R = cam2.Cam2({"pre_seconds": 3, "post_seconds": 5, "segment_minutes": 10, "motion_pixel_threshold": 25,
+               "motion_fraction": 0.012, "timestamp": True, "cam2": {"host": "192.0.2.83"}},
+              FakeLive(), rdir, rdir, rdir, lambda: True, lambda: "motion", lambda k, m="": None)
+check("network camera named and shown without login", R.source == "rtsp" and R.device == "rtsp://192.0.2.83:554/stream2"
+      and R.status()["encoder"] == "copy" and R.status()["live_modes"]["MAX"]["kind"] == "h264")
+R.on, R.size = True, (640, 360)
+t = time.monotonic()
+R._recording_step(t, True, "motion")
+check("no clip until the recording stream brought a keyframe", R.clip is None)
+R.feed1.cap = object()                                  # stands in for the running ffmpeg
+R.feed1.ring.feed(PAT + PMT + K(7) + P(7), t)
+R._motion_m = t
+R._recording_step(t, True, "motion")
+c1 = R.clip
+check("clip opened from the stream, subscribed to it", isinstance(c1, cam2.TsClip)
+      and R.recording_file.endswith("_motion_cam2.mp4") and c1 in R.feed1.subs)
+for s in list(R.feed1.subs):                            # what the stream's thread does with a new chunk
+    s.put(P(8))
+R._recording_step(t + 11, False, "motion")
+rc1, _ = c1.finish()
+data = open(c1.path, "rb").read()
+check("clip file: pre-roll, then what came after", R.clip is None and rc1 == 0 and data == PAT + PMT + K(7) + P(7) + P(8)
+      and c1 not in R.feed1.subs)
+check("a copied stream has no encoder to step down", R._enc_i == 0)
+c1.put(P(9))
+check("a late chunk after the clip closed is ignored", open(c1.path, "rb").read() == data)
+R.feed1.cap = None
+
+# CAM-02 settings, independent of CAM-01
+s0 = cam2.validate_settings(None, {})
+check("CAM-02 settings default: MAX live, follows CAM-01, camera's own detection",
+      s0["live"] == "MAX" and s0["mode"] == "follow" and s0["power"] == "follow" and s0["motion"] == "camera")
+check("bad CAM-02 settings refused", raises(lambda: cam2.validate_settings(None, {"live": "ULTRA"}))
+      and raises(lambda: cam2.validate_settings(None, {"rotation": 45})) and raises(lambda: cam2.validate_settings(None, {"mirror": "yes"})))
+su = cam2.validate_settings({"live": "MAX"}, {"motion": "camera"}, "usb")
+check("a webcam: pixel motion, MJPEG live", su["motion"] == "pixels" and su["live"] == "BALANCED")
+s1 = R.set_settings({"mode": "continuous", "power": "on", "rotation": 180, "junk": 1})
+check("own recording mode and power", R._mode() == "continuous" and R._want() and s1["rotation"] == 180 and "junk" not in s1)
+R.set_settings({"mode": "follow", "power": "follow"})
+check("follow CAM-01 again", R._mode() == "motion")
+
+# network-camera plumbing (cam2net), no camera needed
+import cam2net  # noqa: E402
+env = cam2net.envelope("<x/>", "cam&1", "pw", to="http://h/onvif", nonce=b"\x00" * 16,
+                       now=__import__("datetime").datetime(2026, 1, 2, 3, 4, 5, tzinfo=__import__("datetime").timezone.utc))
+import base64, hashlib  # noqa: E402,E401
+want = base64.b64encode(hashlib.sha1(b"\x00" * 16 + b"2026-01-02T03:04:05.000Z" + b"pw").digest()).decode()
+check("ONVIF login: digest of nonce, time and password, name escaped", want in env and "cam&amp;1" in env
+      and "<s:Body><x/></s:Body>" in env and "pw<" not in env)
+TAPO = ('<wsnt:NotificationMessage><wsnt:Topic Dialect="x">tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>'
+        '<wsnt:Message><tt:Message PropertyOperation="Initialized" UtcTime="2026-11-11T21:15:54Z"><tt:Source>'
+        '<tt:SimpleItem Value="vsconf" Name="VideoSourceConfigurationToken"></tt:SimpleItem></tt:Source><tt:Data>'
+        '<tt:SimpleItem Value="true" Name="IsMotion"></tt:SimpleItem></tt:Data></tt:Message></wsnt:Message>'
+        '</wsnt:NotificationMessage>')
+nt = cam2net.notifications(TAPO + TAPO.replace("CellMotionDetector/Motion", "PeopleDetector/People")
+                           .replace("IsMotion", "IsPeople").replace('"true"', '"false"'))
+check("Tapo events read (Value before Name, Source items left out)",
+      nt == [("tns1:RuleEngine/CellMotionDetector/Motion", {"IsMotion": "true"}),
+             ("tns1:RuleEngine/PeopleDetector/People", {"IsPeople": "false"})], str(nt))
+check("event kinds", cam2net.EventWatcher.kind_of(*nt[0]) == ("motion", True) and cam2net.EventWatcher.kind_of(*nt[1]) == ("person", False)
+      and cam2net.EventWatcher.kind_of("tns1:Device/Trigger", {"State": "true"}) == (None, False))
+check("codec string from the SPS", cam2net.sps_codec(b"\x47\x41\x00" + b"\x00\x00\x00\x01\x67\x4d\x00\x32\xaa") == "avc1.4D0032"
+      and cam2net.sps_codec(b"\x00" * 50) is None)
+
+
+def sps(profile, level, w_mbs, h_mbs, crop_bottom=0):
+    """A minimal H.264 SPS NAL (Main profile style) for the size test."""
+    bits = []
+
+    def u(v, n):
+        bits.extend((v >> (n - 1 - i)) & 1 for i in range(n))
+
+    def ue(v):
+        v += 1
+        n = v.bit_length()
+        u(0, n - 1)
+        u(v, n)
+    ue(0); ue(0); ue(0); ue(0); ue(1); u(0, 1)               # noqa: E702 id, frame num, poc, refs
+    ue(w_mbs - 1); ue(h_mbs - 1); u(1, 1); u(1, 1)           # noqa: E702 size, frame_mbs_only, direct8x8
+    if crop_bottom:
+        u(1, 1); ue(0); ue(0); ue(0); ue(crop_bottom)        # noqa: E702
+    else:
+        u(0, 1)
+    u(0, 1); u(1, 1)                                         # noqa: E702 no VUI, stop bit
+    while len(bits) % 8:
+        bits.append(0)
+    body = bytes(int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8))
+    return b"\x00\x00\x00\x01\x67" + bytes([profile, 0, level]) + body
+
+
+check("size from the SPS: Tapo 2304x1296", cam2net.sps_info(sps(77, 0x32, 144, 81)) == ("avc1.4D0032", 2304, 1296),
+      str(cam2net.sps_info(sps(77, 0x32, 144, 81))))
+check("size from the SPS with cropping: 1920x1080", cam2net.sps_info(sps(77, 0x28, 120, 68, crop_bottom=4))
+      == ("avc1.4D0028", 1920, 1080), str(cam2net.sps_info(sps(77, 0x28, 120, 68, crop_bottom=4))))
+nal = sps(77, 0x32, 144, 81)
+pkts = (bytes([0x47, 0x41, 0x00, 0x10]) + b"\xaa" * (184 - 10) + nal[:10]          # the SPS starts at the end
+        + bytes([0x47, 0x01, 0x00, 0x11]) + nal[10:] + b"\xaa" * (184 - len(nal) + 10))  # ... and goes on here
+check("SPS split over two TS packets read whole", cam2net.sps_info(cam2net.ts_payload(pkts, 0x100))[1:] == (2304, 1296))
+mp = cam2net.mp4_cmd()
+check("viewer: copy into fragmented MP4", "copy" in mp and "frag_keyframe+empty_moov+default_base_moof" in mp and mp[-1] == "pipe:1")
+check("MJPEG maker: from TS on stdin", cam2net.mjpeg_from_ts_cmd(2)[cam2net.mjpeg_from_ts_cmd(2).index("-i") + 1] == "pipe:0"
+      and "fps=2" in cam2net.mjpeg_from_ts_cmd(2))
+F = cam2.TsFeed("test", lambda: "rtsp://x", lambda: tmp, 3)
+got_head = []
+
+
+class Sub:
+    def start(self, h):
+        got_head.append(h)
+
+    def put(self, c):
+        got_head.append(c)
+
+
+check("no subscriber before the stream runs", not F.subscribe(Sub()))
+F.cap = object()
+F.ring.feed(PAT + PMT + K(1) + P(1), 0.0)
+sb = Sub()
+check("a subscriber starts at the latest keyframe", F.subscribe(sb) and got_head == [PAT + PMT + K(1) + P(1)] and sb in F.subs)
+F.unsubscribe(sb)
+check("unsubscribe", sb not in F.subs)
+F.cap = None
 
 print()
 print("FAILED: " + ", ".join(FAILS) if FAILS else "ALL UNIT TESTS PASSED")

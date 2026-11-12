@@ -34,7 +34,30 @@ index.html  ->  static/hud.js   (core: status, stream, archive, settings, motion
 
 `hud.js` exposes `window.HUD` with shared helpers and a `HOOKS` object (`layout`, `tel`, `log`,
 `status`, `frame`, `tab`, `lists`). `hud2.js` registers its functions on those hooks instead of
-editing `hud.js`. New panels should do the same.
+editing `hud.js`. New panels should do the same (`cam2.js` does, for the USB webcam panel).
+
+## CAM-02: a USB webcam (`usbcam.py`)
+
+```
+ USB webcam --v4l2-ctl, 4 buffers--> MJPEG frames --> LiveFrames --> /stream2.mjpg, /snapshot2.jpg
+                                              |      \--> pre-roll (pre_seconds)
+                                              |       \-> motion thread (5 Hz, decoded at 1/8 size)
+                                   FramePacer (constant fps)
+                                              |
+                         ffmpeg MJPEG -> H.264 (h264_v4l2m2m, else libx264) -> recordings/<name>.ts
+                                              |
+                         finished: stream copy to .mp4, then on_clip_ready (seal, Telegram)
+```
+
+Picamera2 is not used for the webcam. `v4l2-ctl` reads it with 4 buffers (ffmpeg's V4L2 input
+asks for up to 256 and ran the Pi Zero out of memory, see [CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w)),
+and because webcams send MJPEG the live view costs almost no CPU. The main camera never opens
+a USB camera (`Camera._boot` skips IDs with `/usb`). CAM-02 runs while `Camera.want_on` is true (the same CAM ON/OFF and
+automation), records by the same `Camera.mode`, and its files go into the same folders with a
+`_cam2` suffix, so archive, tape, retention, evidence and Telegram need no second code path.
+A clip is written as MPEG-TS (playable after a power cut, needs no codec header up front) and
+becomes an MP4 when it closes; `.ts` files left by a crash are finished at the next start.
+Zones, tripwires, intel, zoom and imaging are CSI-camera only.
 
 ## Files in app/
 
@@ -48,9 +71,10 @@ editing `hud.js`. New panels should do the same.
 | `tg.py` | Telegram Bot API calls, background send queue with retry | network |
 | `automation.py` | schedule window and phone presence (raw ARP); calls `arm` / `disarm` on change | network (ARP) |
 | `timelapse.py` | saves one frame every N seconds, builds the video after midnight | ffmpeg |
+| `usbcam.py` | CAM-02: finds a UVC webcam, captures it with ffmpeg, motion, its clips and photos | ffmpeg, calls back into `picam.py` (`log_event`, `on_clip_ready`, motion alert) |
 
-`optics.py`, `intel.py`, `evidence.py` and `tg.py` do not import Picamera2, so they can be tested
-without a camera (see `tests/`).
+`optics.py`, `intel.py`, `evidence.py`, `tg.py` and `usbcam.py` do not import Picamera2, so they
+can be tested without a camera (see `tests/`).
 
 ## Threads
 
@@ -63,6 +87,8 @@ without a camera (see `tests/`).
 | `housekeeping` | `housekeeping_loop` | every 5 seconds: thermal governor, watchdog, deferred settings save, health checks, daily report |
 | Telegram | `tg.Telegram` | sends queued alerts one by one |
 | automation, timelapse | their modules | schedule/presence checks, frame capture |
+| `usbcam-sup`, `usbcam`, `usbcam-motion`, `usbcam-fin` | `UsbCamera` | start/watch/restart the webcam's ffmpeg, read its frames, motion and clip state, MP4 + seal of finished clips |
+| `usbcam-rec` | `usbcam.Clip` | one per open CAM-02 clip: feeds frames to its ffmpeg |
 
 Only the `motion` thread calls Picamera2's capture functions. When something needs a
 full-size frame of the recording stream (SNAP, `/snapshot.jpg`, Telegram photo), it calls

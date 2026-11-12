@@ -359,6 +359,55 @@ label.field .rv { position: absolute; right: 0; top: 0; color: var(--ph-hi); let
 .log li .k-LIGHT, .log li .k-STILL, .log li .k-IMAGING, .log li .k-EVID, .log li .k-REPORT { color: var(--ph-hi); }
 .log li { grid-template-columns: calc(var(--u) * 8) calc(var(--u) * 8) 1fr; }
 
+/* ---------------- CAM-02 + dual view: main camera, side panel (cam2.js) ---------------- */
+/* body[data-main] (hud.js): .m1 shows only while CAM-01 fills the viewport, .m2 only while CAM-02 does */
+body:not([data-main="2"]) .m2, body[data-main="2"] .m1 { display: none !important; }
+body:not(.has2) .c1tag { display: none; }
+.stage2 { position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); }
+.stage2 > video, .stage2 > img, .sd-pic > video, .sd-pic > img {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; background: #000; pointer-events: none;
+}
+/* no levels fix here: CAM-02's H.264 and a webcam's MJPEG already arrive in full range */
+.stage2 > .v-nv1 { filter: url(#nv-1) contrast(1.12); }
+.stage2 > .v-nv2 { filter: url(#nv-2) contrast(1.18); }
+.stage2 > .v-nv3 { filter: url(#nv-3) contrast(1.25); }
+.stage2 > .v-mono { filter: grayscale(1) contrast(1.35) brightness(1.08); }
+.stage2 > .mir, .sd-pic > .mir { transform: scaleX(-1); }
+body[data-main="2"] .viewport.recording { outline-color: var(--line); }
+body[data-main="2"] .viewport.rec2 { outline-color: rgba(255, 59, 48, .6); }
+.viewport.dz { touch-action: none; cursor: grab; }
+.viewport.dz.dragging { cursor: grabbing; }
+.vflags { position: absolute; z-index: 2; left: calc(var(--u) * 3); top: calc(var(--u) * 2); display: flex; flex-wrap: wrap; gap: 4px; font-size: 10px; line-height: 16px; pointer-events: none; }
+.vflags span { padding: 0 var(--u); background: rgba(0, 0, 0, .55); border-left: 2px solid currentColor; }
+.vflags .mot { color: var(--red); }
+.vflags .per { color: var(--yel); }
+.vflags .lost { color: var(--red); animation: pulse 1s steps(2, jump-none) infinite; }
+.nosig .nserr { max-width: 80%; text-align: center; font: 11px/14px var(--f-data); letter-spacing: .06em; color: var(--yel); overflow-wrap: anywhere; }
+.nosig .nserr:empty { display: none; }
+.seg-pad button { min-width: calc(var(--u) * 5); padding: 0 var(--u); touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* FULL: the wrapper goes full screen and the viewport keeps its picture's shape inside it (--ar, hud.js) */
+.vwrap:fullscreen { display: flex; align-items: center; justify-content: center; background: #000; }
+.vwrap:-webkit-full-screen { display: flex; align-items: center; justify-content: center; background: #000; width: 100%; height: 100%; }
+.vwrap:fullscreen .viewport { width: min(100vw, 100vh * var(--ar, 1.3333)); max-width: none !important; outline: 0; }
+.vwrap:-webkit-full-screen .viewport { width: min(100vw, 100vh * var(--ar, 1.3333)); max-width: none !important; outline: 0; }
+
+.kvh { margin: 0 0 4px; }
+.tele2 { margin-top: calc(var(--u) * 1.5); padding-top: var(--u); border-top: 1px solid var(--line-2); }
+
+/* side panel: the camera that is not in the big view */
+.sd-view { position: relative; width: 100%; aspect-ratio: 16 / 9; margin-top: var(--u); background: #000; overflow: hidden; outline: 1px solid var(--line); }
+.sd-pic { position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); }
+.sd-view.moving { outline-color: var(--red); }
+.sd-view .nosig b { font-size: 14px; line-height: 18px; }
+.sd-tl { left: var(--u); top: var(--u); }
+.sd-tr { right: var(--u); top: var(--u); color: var(--red); animation: pulse 1s steps(2, jump-none) infinite; }
+.sd-bar { display: flex; align-items: center; gap: var(--u); margin-top: var(--u); }
+.sd-bar .num { flex: 1; min-width: 0; font-size: 11px; color: var(--ph-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sd-bar .btn { min-height: calc(var(--u) * 4); padding: 0 calc(var(--u) * 1.25); font-size: 11px; --chamfer: 6px; }
+.sd-note { margin-top: 4px; font: 11px/14px var(--f-data); letter-spacing: .04em; overflow-wrap: anywhere; }
+.sd-note:empty { display: none; }
+.log li .k-CAM2 { color: var(--cyan); }
+
 @keyframes pulse { 0% { opacity: 1; } 50% { opacity: .25; } 100% { opacity: 1; } }
 @keyframes grain { 0% { background-position: 0 0; } 25% { background-position: -37px 21px; } 50% { background-position: 19px -45px; } 75% { background-position: -61px -13px; } 100% { background-position: 0 0; } }
 @keyframes flicker { 0%, 96%, 100% { opacity: 1; } 97% { opacity: .82; } 98% { opacity: 1; } 99% { opacity: .9; } }

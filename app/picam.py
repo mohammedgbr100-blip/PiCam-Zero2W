@@ -10,6 +10,9 @@ What it does
   digital pan/zoom, full-resolution stills
 - Intelligence (intel.py): tripwires with counters, tamper, loitering, heatmap, event index
 - Evidence (evidence.py): hash-chained ledger of recordings, evidence lock
+- CAM-02 (cam2.py): a second camera, a USB webcam or a network (RTSP) camera such as a Tapo,
+  live at /stream2.mjpg, its own motion
+  clips in the same archive; follows the main camera's on/off switch and recording mode
 - Control: web HUD + JSON API (camera on/off, recording mode, snapshots)
 - Retention: deletes recordings older than N days or beyond a size cap
 
@@ -60,6 +63,8 @@ from PIL import Image, ImageDraw, ImageFont
 import frames
 import intel as intel_mod
 import optics
+import storage
+import cam2
 from automation import Automation, norm_mac
 from evidence import Evidence
 from optics import FPS_CHOICES, PRESETS, ROTATIONS
@@ -378,7 +383,8 @@ def camera_tuning():
     Returns (tuning or None, slow_profile_available)."""
     if not _TUNING["done"]:
         try:
-            model = Picamera2.global_camera_info()[0]["Model"]
+            # a USB webcam (CAM-02) may be listed too; Picamera2 sorts USB cameras last
+            model = next(c for c in Picamera2.global_camera_info() if "/usb" not in c.get("Id", ""))["Model"]
         except Exception:
             return None, False          # no camera yet: try again on the next start
         _TUNING["done"] = True
@@ -389,6 +395,25 @@ def camera_tuning():
         except Exception as e:
             log.warning("no custom tuning (%s): slow shutter limited to the stock profile", e)
     return _TUNING["data"], _TUNING["slow"]
+
+
+_CSI = {"num": None}
+
+
+def csi_camera_num():
+    """Picamera2's number for the Raspberry Pi camera, never a USB webcam (without a Pi camera
+    that would be camera 0). Looked up ONCE, at the first start: asking libcamera for its list
+    again after the camera was closed starts a new camera manager while the tuning file of the
+    previous start (a temporary file) is already gone, and that manager then registers no
+    camera at all ("Failed to register camera ov5647", seen 2026-11-12): CAM OFF/ON, settings
+    changes and self-heal could not start the camera again until the service restarted."""
+    if _CSI["num"] is None:
+        num = next((i for i, cam in enumerate(Picamera2.global_camera_info())
+                    if "/usb" not in cam.get("Id", "")), None)
+        if num is None:
+            raise RuntimeError("no Raspberry Pi camera found")
+        _CSI["num"] = num
+    return _CSI["num"]
 
 
 class Camera:
@@ -566,7 +591,8 @@ class Camera:
         p = None
         try:
             tuning, slow = camera_tuning()
-            p = Picamera2(tuning=tuning) if tuning is not None else Picamera2()
+            num = csi_camera_num()
+            p = Picamera2(num, tuning=tuning) if tuning is not None else Picamera2(num)
             preset = PRESETS[c["preset"]]
             # The timestamp is burned into the recording stream every frame. The live
             # stream skips it by default (the HUD shows the clock; snapshots get it when
@@ -1498,7 +1524,8 @@ def on_clip_ready(path, kind):
         log.exception("seal %s", name)
     c = FEATURES["telegram"]
     if kind == "motion" and TG.ready() and c.get("send_clips", True):
-        TG.send_video(path, "🎥 مقطع الحركة " + name[:19].replace("_", " "))
+        cam = " · الكاميرا 2" if cam2.SUFFIX in name else ""
+        TG.send_video(path, "🎥 مقطع الحركة " + name[:19].replace("_", " ") + cam)
 
 
 TAMPER_TEXT = {
@@ -1566,6 +1593,54 @@ TL = Timelapse(CAM.timelapse_frame, lambda: FEATURES["timelapse"],
                lambda: CAM.display_rotation, os.path.join(DATA_DIR, "timelapse_frames"), TL_DIR)
 
 
+def on_cam2_motion():
+    """CAM-02 motion event: its own photo alert, with its own cooldown."""
+    c = FEATURES["telegram"]
+    if not (TG.ready() and c.get("send_photo", True)):
+        return
+    now = time.time()
+    if now - _alert_at.get("cam2-motion", 0) < c.get("cooldown", 60):
+        return
+    _alert_at["cam2-motion"] = now
+    text = "🚶 حركة أمام الكاميرا 2\n" + _stamp_now()
+
+    def work():
+        jpeg = CAM2.jpeg(quality=88)
+        if jpeg:
+            TG.send_photo(jpeg, text)
+        else:
+            TG.send_text(text)
+    threading.Thread(target=work, daemon=True, name="alert-photo").start()
+
+
+def on_cam2_person():
+    """The network camera's own person detection: a photo alert, its own cooldown."""
+    c = FEATURES["telegram"]
+    if not TG.ready():
+        return
+    now = time.time()
+    if now - _alert_at.get("cam2-person", 0) < c.get("cooldown", 60):
+        return
+    _alert_at["cam2-person"] = now
+    text = "👤 شخص أمام الكاميرا 2\n" + _stamp_now()
+
+    def work():
+        jpeg = CAM2.jpeg(quality=88) if c.get("send_photo", True) else None
+        if jpeg:
+            TG.send_photo(jpeg, text)
+        else:
+            TG.send_text(text)
+    threading.Thread(target=work, daemon=True, name="alert-photo").start()
+
+
+# CAM-02: a USB webcam or network camera (cam2.py). On/off and recording mode follow CAM-01
+# unless its own settings (DATA_DIR/cam2.json, from the page) say otherwise.
+CAM2 = cam2.Cam2(CFG, LiveFrames(), REC_DIR, SNAP_DIR, THUMB_DIR,
+                 want_on=lambda: CAM.want_on, mode=lambda: CAM.mode, log_event=log_event,
+                 on_motion=on_cam2_motion, on_clip_ready=on_clip_ready,
+                 settings_path=os.path.join(DATA_DIR, "cam2.json"), on_person=on_cam2_person)
+
+
 # ---------- files & retention ----------
 _LIST_CACHE = {}
 
@@ -1604,41 +1679,48 @@ def _remove_thumb(name):
         pass
 
 
+def camera_files(max_age=0):
+    """Every camera file the storage policy covers: [{name, size, mtime, kind, path}].
+    Recordings of both cameras (.mp4, and CAM-02 .ts whose MP4 conversion failed), photos,
+    timelapse videos. max_age > 0 allows the cached listing (read-only callers)."""
+    out = []
+    for d, ext, kind in ((REC_DIR, ".mp4", "recordings"), (REC_DIR, ".ts", "recordings"),
+                         (SNAP_DIR, ".jpg", "snapshots"), (TL_DIR, ".mp4", "timelapse")):
+        for f in list_files(d, ext, max_age):
+            out.append(dict(f, kind=kind, path=os.path.join(d, f["name"])))
+    return out
+
+
 def retention_pass():
+    """Storage policy (storage.py): over max_gb or under min_free_gb, the oldest camera files
+    go first; with retention_days > 0 files older than that go too. Locked evidence and the
+    files being recorded stay."""
     c = CFG
-    cutoff = time.time() - c["retention_days"] * 86400
-    current = CAM.recording_file
-    removed = 0
-    for d, ext, kind in ((REC_DIR, ".mp4", "recordings"), (SNAP_DIR, ".jpg", "snapshots")):
-        for f in list_files(d, ext):
-            if f["mtime"] < cutoff and f["name"] != current and f["name"] not in EVID.locked:
-                try:
-                    os.remove(os.path.join(d, f["name"]))
-                    removed += 1
-                    EVID.forget(f["name"], "expire", kind)
-                    _remove_thumb(f["name"])
-                except OSError:
-                    pass
-    # size cap and minimum free space: delete oldest recordings first (locked evidence stays)
-    recs = sorted(list_files(REC_DIR, ".mp4"), key=lambda x: x["name"])
-    total = sum(f["size"] for f in recs)
-    cap = c["max_gb"] * 1e9
-    min_free = c["min_free_gb"] * 1e9
-    for f in recs:
-        free = shutil.disk_usage(DATA_DIR).free
-        if total <= cap and free >= min_free:
-            break
-        if f["name"] == current or f["name"] in EVID.locked:
-            continue
+    keep = set(EVID.locked) | {n for n in (CAM.recording_file, CAM2.busy_ts()) if n}
+    files = camera_files()
+    free = shutil.disk_usage(DATA_DIR).free
+    removed = freed = 0
+    for f, why in storage.plan(files, time.time(), c["retention_days"], c["max_gb"] * 1e9,
+                               free, c["min_free_gb"] * 1e9, keep):
         try:
-            os.remove(os.path.join(REC_DIR, f["name"]))
-            total -= f["size"]
-            removed += 1
-            EVID.forget(f["name"], "expire", "recordings")
-            _remove_thumb(f["name"])
+            os.remove(f["path"])
         except OSError:
-            pass
-    # event thumbnails follow the retention period
+            continue
+        removed += 1
+        freed += f["size"]
+        name = f["name"]
+        if name.endswith(".ts"):                 # never sealed, thumbnail named after its MP4
+            _remove_thumb(name[:-3] + ".mp4")
+            continue
+        if f["kind"] != "timelapse":
+            EVID.forget(name, "expire", f["kind"])   # the ledger knows "expire" and "delete" only
+            _remove_thumb(name)
+    # event thumbnails: older than the age limit, or (no age limit) older than every recording kept
+    if c["retention_days"] and c["retention_days"] > 0:
+        cutoff = time.time() - c["retention_days"] * 86400
+    else:
+        recs = [f["mtime"] for f in list_files(REC_DIR, ".mp4")]
+        cutoff = min(recs) if recs else 0
     try:
         for e in os.scandir(THUMB_DIR):
             if e.name.startswith("ev") and e.stat().st_mtime < cutoff:
@@ -1646,7 +1728,8 @@ def retention_pass():
     except OSError:
         pass
     if removed:
-        log.info("retention: removed %d old files", removed)
+        log.info("retention: removed %d files, %.2f GB (%s)", removed, freed / 1e9,
+                 storage.describe(c["retention_days"], c["max_gb"]))
 
 
 def retention_loop():
@@ -1863,6 +1946,7 @@ def telemetry():
         "tamper": ist["tamper"],
         "lit": ist["lights"],
         "tw": ist["counters"],
+        "cam2": CAM2.telemetry(),
     }
 
 
@@ -1960,6 +2044,10 @@ def status():
         "throttled": thr,
         "power_ok": None if thr is None else not thr & 0x1,
         "power_dipped": None if thr is None else bool(thr & 0x10000),
+        # --- added after 2.1 ---
+        "cam2": CAM2.status(),           # second camera (cam2.py)
+        # all camera files the storage cap covers (both cameras' clips, photos, timelapse), GB
+        "storage_gb": round(sum(f["size"] for f in camera_files(max_age=5)) / 1e9, 2),
     }
 
 
@@ -2144,8 +2232,16 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return self._send(200, page.replace(b"__V__", str(ver).encode()), "text/html; charset=utf-8",
                               {"X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
-        if path == "/stream.mjpg":
-            return self._stream()
+        if path in ("/stream.mjpg", "/stream2.mjpg"):
+            return self._stream(CAM2 if path == "/stream2.mjpg" else CAM)
+        if path == "/stream2.mp4":
+            # CAM-02 H.264 as the camera sends it, fragmented MP4 for the browser's MediaSource:
+            # ?s=record (full stream, MAX) or ?s=live (small stream, HIGH)
+            return self._stream_mp4("live" if q.get("s") == ["live"] else "record")
+        if path == "/api/cam2/settings":
+            return self._send(200, {"current": CAM2.settings(), "live_modes": cam2.LIVE,
+                                    "options": {"rotation": [0, 90, 180, 270], "mode": list(cam2.MODES2),
+                                                "power": ["follow", "on", "off"], "motion": ["camera", "pixels"]}})
         if path.startswith("/static/"):
             return self._static(path[len("/static/"):])
         if path == "/api/telemetry":
@@ -2157,6 +2253,13 @@ class Handler(BaseHTTPRequestHandler):
             frame = CAM.current_jpeg(stamp=True) if q.get("src") == ["preview"] else CAM.best_jpeg()[0]
             if not frame:
                 return self._send(503, {"error": "camera off"})
+            return self._send(200, frame, "image/jpeg")
+        if path == "/snapshot2.jpg":
+            # ?src=live: the frame as the webcam sent it (cheap, the page's panel polls it);
+            # default: with the time burned in
+            frame = CAM2.frame() if q.get("src") == ["live"] else CAM2.jpeg()
+            if not frame:
+                return self._send(503, {"error": "camera 2 off"})
             return self._send(200, frame, "image/jpeg")
         if path == "/api/status":
             return self._send(200, status())
@@ -2213,7 +2316,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         # never start an endless stream for a HEAD request
-        if urlparse(self.path).path in ("/stream.mjpg", "/api/telemetry"):
+        if urlparse(self.path).path in ("/stream.mjpg", "/stream2.mjpg", "/stream2.mp4", "/api/telemetry"):
             if self._authorized():
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
@@ -2287,10 +2390,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": str(e)})
             CAM.set_ptz(ptz)
             return self._send(200, {"ptz": CFG["ptz"], "lossless": CAM.lossless})
+        if path == "/api/cam2/settings":
+            try:
+                s = CAM2.set_settings(body)
+            except (ValueError, TypeError) as e:
+                return self._send(400, {"error": str(e)})
+            except OSError as e:
+                return self._send(500, {"error": "could not save: %s" % e})
+            return self._send(200, {"current": s, "cam2": CAM2.status()})
+        if path == "/api/cam2/ptz":
+            try:
+                return self._send(200, CAM2.ptz(body))
+            except (ValueError, TypeError) as e:
+                return self._send(400, {"error": str(e)})
+            except cam2.cam2net.OnvifError as e:
+                return self._send(502, {"error": "camera: %s" % e})
         if path == "/api/snapshot":
-            name = CAM.snapshot()
+            two = str(body.get("cam", 1)) == "2"          # {"cam": 2}: the second camera
+            name = CAM2.snapshot() if two else CAM.snapshot()
             if not name:
-                return self._send(409, {"error": "camera is off"})
+                return self._send(409, {"error": "camera 2 is off" if two else "camera is off"})
             try:
                 EVID.seal(os.path.join(SNAP_DIR, name), "snapshots")
             except OSError:
@@ -2479,8 +2598,9 @@ class Handler(BaseHTTPRequestHandler):
             with Handler._sse_lock:
                 Handler._sse_clients -= 1
 
-    def _stream(self):
-        if not CAM.on:
+    def _stream(self, cam):
+        """MJPEG to one viewer from cam.live (CAM or CAM2)."""
+        if not cam.on:
             return self._send(503, {"error": "camera off"})
         with Handler._sse_lock:
             if Handler._stream_clients >= 8:
@@ -2494,13 +2614,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            live = CAM.live
+            live = cam.live
             last = -1
-            while CAM.on:
+            touch = getattr(cam, "touch_mjpeg", None)    # a network CAM-02 makes MJPEG only while watched
+            while cam.on:
+                if touch:
+                    touch()
                 with live.cond:
-                    live.cond.wait_for(lambda: live.count != last or not CAM.on, timeout=5)
+                    live.cond.wait_for(lambda: live.count != last or not cam.on, timeout=5)
                     frame, fresh, last = live.frame, live.count != last, live.count
-                if not CAM.on:
+                if not cam.on:
                     break
                 if not frame or not fresh:
                     continue
@@ -2511,6 +2634,30 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             with Handler._sse_lock:
                 Handler._stream_clients -= 1
+
+    def _stream_mp4(self, which):
+        """CAM-02's own H.264, remuxed to fragmented MP4 for one viewer (no decoding on the Pi)."""
+        p, err = CAM2.open_viewer(which)
+        if p is None:
+            return self._send(503, {"error": err})
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Cache-Control", "no-cache, private")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            out = p.proc.stdout
+            while True:
+                data = out.read1(1 << 16)
+                if not data:
+                    break
+                self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError, ValueError):
+            pass
+        finally:
+            CAM2.close_viewer(p)
 
     def _send_file(self, fpath, ctype, name, download):
         size = os.path.getsize(fpath)
@@ -2589,6 +2736,7 @@ def main():
         except OSError:
             pass
     CAM.recover_pending()
+    CAM2.recover()
 
     st = load_state()
     CAM.mode = st["mode"]
@@ -2604,12 +2752,17 @@ def main():
 
     threading.Thread(target=retention_loop, daemon=True, name="retention").start()
     threading.Thread(target=housekeeping_loop, daemon=True, name="housekeeping").start()
+    CAM2.begin()
 
     srv = Server(("0.0.0.0", int(CFG["port"])), Handler)
 
     def on_signal(signum, frame):
         log.info("signal %s, shutting down", signum)
-        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+        def down():
+            CAM2.shutdown()               # first, so its capture ending is not taken for a fault
+            srv.shutdown()
+        threading.Thread(target=down, daemon=True).start()
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
@@ -2617,7 +2770,9 @@ def main():
     try:
         srv.serve_forever()
     finally:
+        CAM2.shutdown()
         CAM.shutdown()
+        CAM2.wait_finished(30)            # its last clip: MP4 + seal
         INTEL.flush()
         srv.server_close()
 

@@ -1,0 +1,133 @@
+#!/bin/bash
+# picam-netmode - switch the Pi between HOME MODE (Wi-Fi client of the home router) and
+# LOCAL FIELD MODE (the Pi is its own Wi-Fi access point; the camera, phone and laptop join it).
+# NOT installed by install.sh: an admin installs it on purpose (see docs/FIELD-MODE.md).
+#
+#   sudo picam-netmode status
+#   sudo picam-netmode setup               create the access-point profile and its DHCP file (once)
+#   sudo picam-netmode field [MINUTES]     go to field mode; back to HOME by itself after MINUTES
+#                                          (default 10) unless confirmed
+#   sudo picam-netmode confirm             stay in field mode (cancels the automatic return)
+#   sudo picam-netmode home                back to the home network now
+#   add --dry-run to any command to print what it would do and change nothing
+#
+# Safety: the return to HOME is scheduled (systemd timer) BEFORE the Wi-Fi changes, so a
+# switch that leaves you without a connection undoes itself. The home profile in use is
+# remembered and nothing of it is changed. The Pi never reboots.
+set -u
+DRY=0
+ARGS=()
+for a in "$@"; do [ "$a" = "--dry-run" ] && DRY=1 || ARGS+=("$a"); done
+set -- "${ARGS[@]:-}"
+
+IFACE=wlan0
+AP=picam-field                          # NetworkManager profile of the access point
+STATE=/var/lib/picam-net                # remembers the home profile and the mode
+CONF=${PICAM_FIELD_CONF:-/etc/picam/field.conf}   # SSID, address, camera MAC (setup writes it)
+DNSMASQ=/etc/NetworkManager/dnsmasq-shared.d/picam-field.conf
+REVERT_UNIT=picam-net-revert
+
+run() { echo "+ $*"; [ "$DRY" = 1 ] || "$@"; }
+die() { echo "picam-netmode: $*" >&2; exit 1; }
+[ "$(id -u)" -eq 0 ] || [ "$DRY" = 1 ] || die "run with sudo"
+
+load_conf() {
+  [ -f "$CONF" ] || die "no $CONF: run 'sudo picam-netmode setup' first"
+  # shellcheck disable=SC1090
+  . "$CONF"
+  : "${FIELD_SSID:?}" "${FIELD_ADDR:=192.0.2.1/24}" "${FIELD_CHANNEL:=6}"
+}
+
+mode_now() {
+  if nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx "$AP"; then echo FIELD; else echo HOME; fi
+}
+
+case "${1:-status}" in
+  status)
+    echo "mode: $(mode_now)"
+    nmcli -t -f NAME,DEVICE connection show --active | grep ":$IFACE$" || echo "no Wi-Fi connection"
+    ip -4 -br addr show dev "$IFACE"
+    systemctl is-active wifi-keepalive.timer | sed 's/^/wifi-keepalive.timer: /'
+    systemctl list-timers --all --no-pager 2>/dev/null | grep -q "$REVERT_UNIT" && echo "automatic return to HOME: scheduled"
+    exit 0 ;;
+
+  setup)
+    # One time. Same SSID and password as the home Wi-Fi by default: the camera then joins the
+    # Pi without being set up again (Tapo: same SSID, encryption and password = same network).
+    # Same subnet and the camera's usual address, so CAM-02's settings stay as they are.
+    HOME_CON=$(nmcli -t -f NAME,DEVICE connection show --active | awk -F: -v i="$IFACE" '$2==i{print $1; exit}')
+    [ -n "$HOME_CON" ] || die "no active Wi-Fi connection to copy from"
+    SSID=$(nmcli -g 802-11-wireless.ssid connection show "$HOME_CON")
+    read -r -p "Field Wi-Fi name [$SSID]: " S; S=${S:-$SSID}
+    read -r -s -p "Field Wi-Fi password (Enter = the one of '$HOME_CON'): " P; echo
+    [ -n "$P" ] || P=$(nmcli -s -g 802-11-wireless-security.psk connection show "$HOME_CON")
+    [ ${#P} -ge 8 ] || die "WPA2 needs a password of 8 characters or more"
+    read -r -p "Camera MAC for its fixed address (e.g. aa:bb:cc:dd:ee:ff, empty = none): " MAC
+    read -r -p "Camera address [192.0.2.83]: " CIP; CIP=${CIP:-192.0.2.83}
+    if [ "$DRY" = 1 ]; then echo "+ (would write $CONF, $DNSMASQ and the '$AP' profile)"; exit 0; fi
+    install -d -m 755 "$(dirname "$DNSMASQ")" /etc/picam
+    umask 077
+    printf 'FIELD_SSID=%q\nFIELD_ADDR=192.0.2.1/24\nFIELD_CHANNEL=6\nCAM_MAC=%q\nCAM_IP=%q\n' "$S" "$MAC" "$CIP" > "$CONF"
+    # NetworkManager's own dnsmasq hands out the addresses; Pi-hole keeps port 53 (DNS),
+    # so the shared dnsmasq runs without DNS and points the clients at the Pi for it.
+    # (This folder applies to every "shared" profile, the USB gadget one too.)
+    umask 022
+    {
+      echo "port=0"
+      echo "dhcp-option=option:dns-server,192.0.2.1"
+      echo "dhcp-range=192.0.2.100,192.0.2.150,12h"
+      [ -n "$MAC" ] && echo "dhcp-host=$MAC,$CIP,camera,infinite"
+    } > "$DNSMASQ"
+    nmcli connection delete "$AP" >/dev/null 2>&1
+    # WPA2 only (no WPA3/PMF): Tapo cameras do not join WPA3. 2.4 GHz, fixed channel.
+    nmcli connection add type wifi ifname "$IFACE" con-name "$AP" autoconnect no ssid "$S" \
+      802-11-wireless.mode ap 802-11-wireless.band bg 802-11-wireless.channel 6 \
+      wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$P" wifi-sec.pmf disable wifi-sec.proto rsn \
+      wifi-sec.pairwise ccmp wifi-sec.group ccmp \
+      ipv4.method shared ipv4.addresses 192.0.2.1/24 ipv6.method disabled >/dev/null \
+      || die "could not create the access-point profile"
+    echo "created profile '$AP' (SSID '$S', 192.0.2.1/24, channel 6) and $DNSMASQ"
+    echo "nothing is switched yet: 'sudo picam-netmode field' when you are away from the home Wi-Fi"
+    exit 0 ;;
+
+  field)
+    load_conf
+    MIN=${2:-10}
+    [[ "$MIN" =~ ^[0-9]+$ ]] && [ "$MIN" -ge 2 ] || die "minutes must be 2 or more"
+    [ "$(mode_now)" = FIELD ] && { echo "already in field mode"; exit 0; }
+    nmcli -t -f NAME connection show | grep -qx "$AP" || die "no '$AP' profile: run setup first"
+    systemctl is-active --quiet pihole-FTL || echo "note: pihole-FTL is not running: phones get no DNS (the page works by IP)"
+    HOME_CON=$(nmcli -t -f NAME,DEVICE connection show --active | awk -F: -v i="$IFACE" '$2==i{print $1; exit}')
+    run install -d -m 700 "$STATE"
+    [ "$DRY" = 1 ] || printf '%s\n' "${HOME_CON:-}" > "$STATE/home_connection"
+    # 1. the way back first: whatever happens next, HOME returns after MIN minutes
+    run systemctl stop "$REVERT_UNIT.timer" "$REVERT_UNIT.service" 2>/dev/null
+    run systemd-run --unit "$REVERT_UNIT" --on-active="${MIN}m" --timer-property=AccuracySec=10s \
+        /usr/local/sbin/picam-netmode home --auto
+    # 2. the keepalive would see "no gateway" and reconnect to the home Wi-Fi within minutes
+    run systemctl stop wifi-keepalive.timer
+    # 3. switch
+    run nmcli connection up "$AP" || {
+      echo "the access point did not start: back to HOME now" >&2
+      exec "$0" home
+    }
+    echo "FIELD MODE: Wi-Fi '$FIELD_SSID', the Pi is 192.0.2.1 (PiCam: http://192.0.2.1:9000/)"
+    echo "back to HOME by itself in $MIN min: from a device on this Wi-Fi run 'sudo picam-netmode confirm' to stay"
+    exit 0 ;;
+
+  confirm)
+    run systemctl stop "$REVERT_UNIT.timer" "$REVERT_UNIT.service"
+    echo "field mode kept: 'sudo picam-netmode home' to go back" ;;
+
+  home)
+    run systemctl stop "$REVERT_UNIT.timer" 2>/dev/null
+    HOME_CON=$(cat "$STATE/home_connection" 2>/dev/null || true)
+    run nmcli connection down "$AP" 2>/dev/null
+    if [ -n "$HOME_CON" ]; then run nmcli connection up "$HOME_CON" || run nmcli device connect "$IFACE"
+    else run nmcli device connect "$IFACE"; fi
+    run systemctl start wifi-keepalive.timer
+    [ "${2:-}" = "--auto" ] && [ "$DRY" = 0 ] && logger -t picam-netmode "field mode not confirmed: back to HOME"
+    echo "HOME MODE: $(nmcli -t -f NAME,DEVICE connection show --active | grep ":$IFACE$" || echo "connecting...")" ;;
+
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

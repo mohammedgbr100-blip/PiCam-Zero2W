@@ -23,6 +23,27 @@ journalctl -u picam -n 100 --no-pager
 | Clips play sideways in some players | player ignores the rotation flag | use a player that honours it (browsers, VLC, mpv) |
 | Telegram alerts arrive late | network was down | normal: they are queued (texts/photos 30 min, clips 6 h) |
 | Old clips show `UNSEALED` | made before 2.0 | nothing to do; sealing starts with 2.0 |
+| No CAM-02 panel on the page | no USB webcam found, or the main camera is off (CAM-02 follows its switch) | `ls -l /dev/v4l/by-id/` should list the webcam; `status.cam2.error` says why |
+| CAM-02 `FAULT: ... Device or resource busy` | another program streams from the webcam | stop it; PiCam retries by itself |
+| CAM-02 `v4l2-ctl is missing` | `v4l-utils` not installed | `sudo apt install v4l-utils` |
+| CAM-02 picture freezes or the Pi resets when it starts | the webcam draws too much from the Pi's USB port, or the size is too big for the Pi | use a powered USB hub or a better 5 V supply; keep 640x480 on a Pi Zero 2 W |
+| `THERMAL` in the event log once CAM-02 records | 1280x720 webcam recording is about one CPU core on a Pi Zero 2 W | `usb_camera` back to 640x480 ([CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w)) |
+| CAM-02 live but no clips, `REC: recording does not start` | this ffmpeg cannot encode (no `h264_v4l2m2m` and no `libx264`) | `journalctl -u picam -g "usb clip"` shows ffmpeg's message |
+| A `..._cam2.ts` file stays in `recordings/` | its MP4 conversion failed (logged as `usb clip`) | play it with VLC or mpv; PiCam tries again at the next start, and retention deletes it after `retention_days` |
+
+Checking the webcam by hand (stop PiCam first so it does not hold it):
+
+```bash
+sudo systemctl stop picam
+```
+
+```bash
+ffmpeg -hide_banner -f v4l2 -list_formats all -i /dev/v4l/by-id/$(ls /dev/v4l/by-id | grep index0 | head -1)
+```
+
+```bash
+sudo systemctl start picam
+```
 | Evidence check shows `MODIFIED`, `MISSING` or `ok: false` | a file or `evidence.log` was changed or removed outside PiCam | the `broken` field names the first bad record |
 | `picamctl` says `run with sudo` | the config is only readable by root and the service | use `sudo` |
 

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+**Added**
+- CAM-02: a USB webcam as second camera (`app/usbcam.py`). Found by itself when plugged in,
+  read with `v4l2-ctl` and 4 buffers (needs `v4l-utils`; MJPEG passed through, so the live
+  view costs almost no CPU). 640x480 by default: measured on a Pi Zero 2 W, 1280x720 costs
+  about one core while recording ([CAMERA-NOTES.md](docs/CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w)).
+  `tests/live_usbcam.py` checks it with the real webcam, without the service. Live panel at
+  the top of the page's right rail (MAX = full screen, SNAP, SRC), `/stream2.mjpg`,
+  `/snapshot2.jpg`, `POST /api/snapshot {"cam": 2}`, `cam2` in status and telemetry.
+  The main camera never opens a USB camera, even when the Pi camera is missing.
+  Follows the main camera's on/off switch and recording mode with its own motion detection:
+  clips `<time>_motion_cam2.mp4` / `_cont_cam2.mp4` with pre-roll and burned-in time
+  (hardware H.264, software fallback) go into the same archive, are sealed in the evidence
+  ledger and sent to Telegram like the others. Config key `usb_camera`
+  ([CONFIGURATION.md](docs/CONFIGURATION.md#usb-webcam-cam-02)).
+
 **Security**
 - `picamctl` hands the web login to curl on stdin instead of the command line, where every
   local user could read it in the process list.

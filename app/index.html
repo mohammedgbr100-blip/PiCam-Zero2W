@@ -70,25 +70,35 @@
 
 <main class="deck">
   <section class="primary" aria-label="Live feed">
+    <!-- .m1 = only while CAM-01 fills the viewport, .m2 = only while CAM-02 does (body[data-main], hud.js) -->
+    <div class="vwrap" id="vwrap">
     <div class="viewport" id="viewport">
-      <div class="stage" id="stage">
+      <div class="stage m1" id="stage">
         <canvas id="heat" class="heat" width="32" height="24" hidden></canvas>
         <canvas id="zcanvas" width="320" height="240"></canvas>
         <svg class="wires" id="wires" aria-hidden="true"></svg>
         <svg class="edit" id="edit" hidden></svg>
       </div>
+      <div class="stage2 m2" id="stage2"></div>
       <div class="fx fx-scan" aria-hidden="true"></div>
       <div class="fx fx-vig" aria-hidden="true"></div>
       <div class="fx fx-grain" id="grain" aria-hidden="true"></div>
       <svg class="hud" id="hud" aria-hidden="true"></svg>
-      <svg class="trk" id="trk" aria-hidden="true"></svg>
-      <div class="tag" id="ttag" hidden></div>
-      <div class="nosig" id="nosig"><b>NO SIGNAL</b><span id="nosig-sub">CAM OFFLINE</span></div>
-      <div class="vbanner" id="v-banner" hidden></div>
-      <div class="vlabel vl-bl num" id="v-label">CAM-01</div>
-      <div class="vlabel vl-br num" id="v-mode">VIEW NORM</div>
-      <div class="vlabel vl-tr num" id="v-rec" hidden>&#9679; REC</div>
-      <div class="vlabel vl-tl num" id="v-zoom" hidden>Z 1.0X</div>
+      <svg class="trk m1" id="trk" aria-hidden="true"></svg>
+      <div class="tag m1" id="ttag" hidden></div>
+      <div class="nosig m1" id="nosig"><b>NO SIGNAL</b><span id="nosig-sub">CAM OFFLINE</span></div>
+      <div class="nosig m2" id="nosig2" hidden><b>NO SIGNAL</b><span id="nosig2-sub">CAM-02 OFFLINE</span><span class="nserr" id="nosig2-err"></span></div>
+      <div class="vbanner m1" id="v-banner" hidden></div>
+      <div class="vlabel vl-bl num m1" id="v-label">CAM-01</div>
+      <div class="vlabel vl-br num m1" id="v-mode">VIEW NORM</div>
+      <div class="vlabel vl-tr num m1" id="v-rec" hidden>&#9679; REC</div>
+      <div class="vlabel vl-tl num m1" id="v-zoom" hidden>Z 1.0X</div>
+      <div class="vlabel vl-bl num m2" id="v2-label">CAM-02</div>
+      <div class="vlabel vl-br num m2" id="v2-mode">VIEW NORM</div>
+      <div class="vlabel vl-tr num m2" id="v2-rec" hidden>&#9679; REC</div>
+      <div class="vlabel vl-tl num m2" id="v2-zoom" hidden>D-ZOOM 1.00X</div>
+      <div class="vflags num m2" id="v2-flags"></div>
+    </div>
     </div>
 
     <div class="zonebar" id="zonebar" hidden>
@@ -106,11 +116,21 @@
     </div>
 
     <div class="controls">
+      <div class="cgroup" id="g-main" hidden>
+        <span class="clabel">MAIN</span>
+        <div class="seg" id="mains" title="The camera in the big view, on this screen only">
+          <button data-main="1">CAM-01</button><button data-main="2">CAM-02</button>
+        </div>
+        <button class="btn" id="b-swap" title="Swap the big view and the side panel (this screen only)">SWAP</button>
+      </div>
       <div class="cgroup">
         <span class="clabel">CAM</span>
-        <button class="btn btn-pri" id="b-power" disabled>----</button>
-        <button class="btn" id="b-snap" disabled>SNAP</button>
-        <button class="btn" id="b-still" disabled title="Full-resolution photo. Video pauses for a few seconds.">5MP</button>
+        <button class="btn btn-pri" id="b-power" disabled title="CAM-01 only. CAM-02 has its own power; set to FOLLOW CAM-01 it goes on and off with this.">----</button>
+        <button class="btn m2" id="c2-power" disabled title="CAM-02 on or off on its own, whatever CAM-01 does">----</button>
+        <button class="btn tog m2" id="c2-follow" disabled title="CAM-02 goes on and off with CAM-01">FOLLOW CAM-01</button>
+        <button class="btn m1" id="b-snap" disabled>SNAP</button>
+        <button class="btn m2" id="c2-snap" disabled title="Save a full-size CAM-02 photo">SNAP</button>
+        <button class="btn m1" id="b-still" disabled title="Full-resolution photo. Video pauses for a few seconds.">5MP</button>
       </div>
       <div class="cgroup">
         <span class="clabel">REC MODE</span>
@@ -118,12 +138,25 @@
           <button data-mode="off">OFF</button><button data-mode="motion">MOTION</button><button data-mode="continuous">CONT</button>
         </div>
       </div>
-      <div class="cgroup">
+      <div class="cgroup m1" id="g-zoom">
         <span class="clabel">ZOOM</span>
         <button class="btn" id="b-zout" disabled>&minus;</button>
         <button class="btn num" id="b-zreset" disabled>1.00X</button>
         <button class="btn" id="b-zin" disabled>+</button>
         <button class="btn tog" id="b-aim" disabled title="Click the picture to centre the zoomed view there">AIM</button>
+      </div>
+      <div class="cgroup m2" id="g-ptz" hidden>
+        <span class="clabel">PAN/TILT</span>
+        <div class="seg seg-pad" id="c2-pad">
+          <button data-move="left" title="Pan left (hold to keep moving)" aria-label="Pan left">&#9664;</button><button data-move="up" title="Tilt up (hold to keep moving)" aria-label="Tilt up">&#9650;</button><button data-move="down" title="Tilt down (hold to keep moving)" aria-label="Tilt down">&#9660;</button><button data-move="right" title="Pan right (hold to keep moving)" aria-label="Pan right">&#9654;</button>
+        </div>
+        <select id="c2-preset" hidden aria-label="Go to a camera preset"></select>
+      </div>
+      <div class="cgroup m2" id="g-dzoom">
+        <span class="clabel">DIGITAL</span>
+        <button class="btn" id="c2-zout" disabled title="Digital zoom out (this screen only)">&minus;</button>
+        <button class="btn num" id="c2-zreset" disabled title="Back to the whole picture">1.00X</button>
+        <button class="btn" id="c2-zin" title="Digital zoom in (this screen only). Drag the picture to look around, click to centre.">+</button>
       </div>
       <div class="cgroup">
         <span class="clabel">VIEW</span>
@@ -134,16 +167,18 @@
           <button data-gain="1">G1</button><button data-gain="2">G2</button><button data-gain="3">G3</button>
         </div>
         <button class="btn tog" id="b-raw" title="The live stream exactly as the camera sends it: no filters, no overlays">RAW</button>
-        <a class="btn" id="b-src" href="/stream.mjpg" target="_blank" rel="noopener" title="Open the bare stream in a new tab">SRC</a>
+        <a class="btn m1" id="b-src" href="/stream.mjpg" target="_blank" rel="noopener" title="Open the bare stream in a new tab">SRC</a>
+        <a class="btn m2" id="c2-src" href="/stream2.mp4?s=record" target="_blank" rel="noopener" title="Open CAM-02's bare stream in a new tab">SRC</a>
+        <button class="btn tog" id="b-full" title="Full screen (Esc leaves)">FULL</button>
       </div>
       <div class="cgroup">
         <span class="clabel">OVERLAY</span>
         <button class="btn tog" id="b-grid">GRID</button>
-        <button class="btn tog" id="b-zonesv">ZONES</button>
-        <button class="btn tog" id="b-wires">WIRES</button>
-        <button class="btn tog" id="b-heat" title="Where motion happened today">HEAT</button>
-        <button class="btn tog" id="b-trail" title="Path of the moving target">TRAIL</button>
-        <button class="btn tog" id="b-track" title="This screen follows the moving target (viewer side only)">TRACK</button>
+        <button class="btn tog m1" id="b-zonesv">ZONES</button>
+        <button class="btn tog m1" id="b-wires">WIRES</button>
+        <button class="btn tog m1" id="b-heat" title="Where motion happened today">HEAT</button>
+        <button class="btn tog m1" id="b-trail" title="Path of the moving target">TRAIL</button>
+        <button class="btn tog m1" id="b-track" title="This screen follows the moving target (viewer side only)">TRACK</button>
         <button class="btn tog" id="b-fx">FX HI</button>
       </div>
     </div>
@@ -151,8 +186,31 @@
   </section>
 
   <aside class="rail">
+    <!-- the camera that is not in the big view (cam2.js); only when there is a CAM-02 -->
+    <section class="pane brk" id="side" hidden aria-label="Side camera">
+      <h2><span id="sd-title">CAM-02</span><span class="sub" id="sd-sub">---</span></h2>
+      <div class="sd-view" id="sd-view">
+        <div class="sd-pic" id="sd-pic"></div>
+        <div class="nosig" id="sd-nosig"><b>NO SIGNAL</b><span id="sd-nosig-sub">CAM OFFLINE</span></div>
+        <div class="vlabel sd-tl num" id="sd-label">---</div>
+        <div class="vlabel sd-tr num" id="sd-rec" hidden>&#9679; REC</div>
+      </div>
+      <div class="sd-bar">
+        <span class="num" id="sd-lvl">LVL --.--%</span>
+        <button class="btn" id="sd-snap" disabled>SNAP</button>
+        <button class="btn" id="sd-max" title="Make this camera the big view">MAX</button>
+        <a class="btn" id="sd-src" href="/stream2.mjpg" target="_blank" rel="noopener" title="Open the bare stream in a new tab">SRC</a>
+      </div>
+      <div class="sd-bar" id="sd-pwr" hidden>
+        <span class="num" id="sd-pwr-st">POWER ---</span>
+        <button class="btn" id="sd-power" disabled title="CAM-02 on or off on its own, whatever CAM-01 does">----</button>
+        <button class="btn tog" id="sd-follow" disabled title="CAM-02 goes on and off with CAM-01">FOLLOW CAM-01</button>
+      </div>
+      <div class="sd-note warn" id="sd-note"></div>
+    </section>
     <section class="pane brk">
       <h2>TELEMETRY</h2>
+      <h3 class="kvh c1tag">CAM-01 // NODE</h3>
       <dl class="kv" id="tele">
         <dt>STATE</dt><dd id="k-state">---</dd>
         <dt>MODE</dt><dd id="k-mode">---</dd>
@@ -168,9 +226,23 @@
         <dt>LAST MOT</dt><dd id="k-last">---</dd>
         <dt>AUD</dt><dd class="dim">N/C</dd>
       </dl>
+      <div class="tele2" id="tele2" hidden>
+        <h3 class="kvh">CAM-02</h3>
+        <dl class="kv">
+          <dt>STATE</dt><dd id="k2-state">---</dd>
+          <dt>POWER</dt><dd id="k2-pwr">---</dd>
+          <dt>SOURCE</dt><dd id="k2-src">---</dd>
+          <dt>LIVE</dt><dd id="k2-live">---</dd>
+          <dt>BITRATE</dt><dd id="k2-bit">---</dd>
+          <dt>REC</dt><dd id="k2-rec">---</dd>
+          <dt>MOTION</dt><dd id="k2-mot">---</dd>
+          <dt>LINK</dt><dd id="k2-link">---</dd>
+          <dt>VIEWERS</dt><dd id="k2-view">---</dd>
+        </dl>
+      </div>
     </section>
     <section class="pane brk">
-      <h2>SENSOR <span class="sub">LIVE READBACK</span></h2>
+      <h2>SENSOR <span class="sub"><span class="c1tag">CAM-01 // </span>LIVE READBACK</span></h2>
       <dl class="kv" id="sens">
         <dt>SHUTTER</dt><dd id="n-exp">---</dd>
         <dt>GAIN</dt><dd id="n-gain">---</dd>
@@ -182,7 +254,7 @@
       </dl>
     </section>
     <section class="pane brk">
-      <h2>SIGNAL <span class="sub">MOTION ENERGY // 40 S</span></h2>
+      <h2>SIGNAL <span class="sub"><span class="c1tag">CAM-01 // </span>MOTION ENERGY // 40 S</span></h2>
       <canvas id="sig" class="sig" width="288" height="96"></canvas>
       <div class="sigfoot num"><span id="s-lvl">LVL --.--%</span><span id="s-trig">TRIG --.--%</span><span class="dim">AUD: N/C</span></div>
     </section>
@@ -228,7 +300,7 @@
   <h2>MODULES</h2>
 
   <details class="mod" id="sec-optics">
-    <summary><span>OPTICS // SENSOR MODE, FPS, QUALITY, ORIENTATION</span><span class="sub" id="o-sub">---</span></summary>
+    <summary><span><span class="c1tag">CAM-01 </span>OPTICS // SENSOR MODE, FPS, QUALITY, ORIENTATION</span><span class="sub" id="o-sub">---</span></summary>
     <div class="form">
       <label class="field">SENSOR MODE <select id="s-res"></select></label>
       <label class="field">FRAME RATE <select id="s-fps"></select></label>
@@ -259,8 +331,39 @@
       At high frame rates a thermal governor lowers the rate while the CPU is hot.</p>
   </details>
 
+  <details class="mod" id="sec-cam2" hidden>
+    <summary><span>CAM-02 // LIVE QUALITY, ORIENTATION, RECORDING, POWER</span><span class="sub" id="c2s-sub">---</span></summary>
+    <div class="form">
+      <label class="field" id="c2s-live-f">LIVE QUALITY <select id="c2s-live"></select></label>
+      <label class="field">ROTATION
+        <select id="c2s-rot">
+          <option value="0">0&deg;</option><option value="90">90&deg; CW</option>
+          <option value="180">180&deg;</option><option value="270">90&deg; CCW</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="c2s-mirror"> MIRROR</label>
+      <label class="field">REC MODE
+        <select id="c2s-mode">
+          <option value="follow">FOLLOW CAM-01</option><option value="off">OFF</option><option value="motion">MOTION</option><option value="continuous">CONT</option>
+        </select>
+      </label>
+      <label class="field">POWER
+        <select id="c2s-power"><option value="follow">FOLLOW CAM-01</option><option value="on">ON</option><option value="off">OFF</option></select>
+      </label>
+      <label class="field" id="c2s-motion-f">MOTION SOURCE
+        <select id="c2s-motion"><option value="camera">CAMERA // ITS OWN DETECTION</option><option value="pixels">PIXELS // FRAME DIFFERENCE ON THE NODE</option></select>
+      </label>
+    </div>
+    <div class="row"><button class="btn btn-pri" id="c2s-save">APPLY</button></div>
+    <p class="note num" id="c2s-note">MAX = HIGHEST MEASURED SAFE // H.264 PASSED THROUGH</p>
+    <p class="note">Applied at once, without a restart, and saved on the node: every screen gets the same CAM-02 settings.
+      HIGH and MAX pass the camera's own H.264 through to the browser, which costs the node almost nothing;
+      LOW and BALANCED make MJPEG on the node, which costs it far more (so does PIXELS motion detection).
+      FOLLOW CAM-01 uses CAM-01's REC MODE and CAM ON/OFF. MAIN, VIEW and the digital zoom change only this screen.</p>
+  </details>
+
   <details class="mod" id="sec-img">
-    <summary><span>IMAGING // EXPOSURE, LOW LIGHT, COLOUR</span><span class="sub" id="i-sub">---</span></summary>
+    <summary><span><span class="c1tag">CAM-01 </span>IMAGING // EXPOSURE, LOW LIGHT, COLOUR</span><span class="sub" id="i-sub">---</span></summary>
     <div class="status num" id="i-status">---</div>
     <h3>PROFILES</h3>
     <div class="row" id="i-presets"></div>
@@ -292,7 +395,7 @@
   </details>
 
   <details class="mod" id="sec-sentinel">
-    <summary><span>SENTINEL // TRIPWIRES, TAMPER, LOITERING</span><span class="sub" id="sn-sub">---</span></summary>
+    <summary><span><span class="c1tag">CAM-01 </span>SENTINEL // TRIPWIRES, TAMPER, LOITERING</span><span class="sub" id="sn-sub">---</span></summary>
     <div class="status num" id="sn-status">---</div>
     <h3>TRIPWIRES</h3>
     <div class="devs" id="sn-wires"></div>
@@ -320,7 +423,7 @@
   </details>
 
   <details class="mod" id="sec-report">
-    <summary><span>FORENSICS // HEATMAP + DAILY REPORT</span><span class="sub" id="rp-sub">---</span></summary>
+    <summary><span><span class="c1tag">CAM-01 </span>FORENSICS // HEATMAP + DAILY REPORT</span><span class="sub" id="rp-sub">---</span></summary>
     <div class="row">
       <div class="seg" id="rp-day"><button data-d="0" class="on">TODAY</button><button data-d="1">YESTERDAY</button></div>
       <button class="btn" id="rp-heat-reset">RESET HEATMAP</button>
@@ -420,14 +523,14 @@
   </details>
 
   <details class="mod" id="sec-zones">
-    <summary><span>ZONES // MOTION MASK</span><span class="sub" id="z-sub">---</span></summary>
+    <summary><span><span class="c1tag">CAM-01 </span>ZONES // MOTION MASK</span><span class="sub" id="z-sub">---</span></summary>
     <div class="status num" id="z-status">---</div>
     <p class="note">Exclude regions that move without meaning (TV, window, fan, curtains) to cut false triggers.</p>
     <div class="row"><button class="btn btn-pri" id="z-edit">EDIT ZONES ON FEED</button></div>
   </details>
 
   <details class="mod" id="sec-tl">
-    <summary><span>CHRONO // DAILY TIMELAPSE</span><span class="sub" id="tl-sub">---</span></summary>
+    <summary><span><span class="c1tag">CAM-01 </span>CHRONO // DAILY TIMELAPSE</span><span class="sub" id="tl-sub">---</span></summary>
     <div class="form">
       <label class="check"><input type="checkbox" id="tl-enabled"> TIMELAPSE ENABLED</label>
       <label class="field">FRAME EVERY
@@ -456,5 +559,6 @@
 
 <script src="/static/hud.js?v=__V__" defer></script>
 <script src="/static/hud2.js?v=__V__" defer></script>
+<script src="/static/cam2.js?v=__V__" defer></script>
 </body>
 </html>

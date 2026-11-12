@@ -93,7 +93,7 @@
   function setAim(v) { X.aim = v; $('b-aim').classList.toggle('on', v); $('viewport').classList.toggle('aiming', v); }
   $('b-aim').onclick = () => setAim(!X.aim);
   $('viewport').addEventListener('click', (ev) => {
-    if (!X.aim || X.edit || H.editing()) return;
+    if (!X.aim || X.edit || H.editing() || H.mainCam() !== 1) return;
     const [u, v] = H.toStream(ev);
     if (u < 0 || u > 1 || v < 0 || v > 1) return;
     const z = X.ptz.zoom, cx = clamp(X.ptz.x, 0.5 / z, 1 - 0.5 / z), cy = clamp(X.ptz.y, 0.5 / z, 1 - 0.5 / z);
@@ -115,7 +115,7 @@
   /* ---------------- viewer-side track zoom (CSS only, nothing changes on the node) ---------------- */
   function resetVz() { if (S.vz.z !== 1) { S.vz.z = 1; S.vz.cx = S.vz.cy = 0.5; H.stageTransform(); } }
   HOOKS.frame.push((now) => {
-    if (!S.track) return;
+    if (!S.track || H.mainCam() !== 1) return;          // follows CAM-01's motion box only
     const t = S.tel, v = S.vz;
     let gz = 1, gx = 0.5, gy = 0.5;
     if (t && t.on && t.bbox && t.lvl >= t.trig && !X.edit && !H.editing()) {
@@ -178,6 +178,12 @@
     });
   }
   HOOKS.layout.push(() => drawWires(true));
+  // CAM-02 took the viewport: CAM-01's aim, editors, track zoom and trail stop (they come back with CAM-01)
+  HOOKS.main.push((m) => {
+    if (m === 1) return;
+    setAim(false); resetVz(); X.trail = []; X.goal = null;
+    if (X.edit) stopEdit();
+  });
   HOOKS.log.push((list) => {
     for (const e of list) {
       if (e.kind !== 'TRIPWIRE' || !X.intel || Date.now() / 1000 - e.t > 5) continue;
@@ -190,6 +196,7 @@
   /* ---------------- on-feed editor: draw a tripwire, or drag a search region ---------------- */
   const ed = $('edit');
   function startEdit(mode, text) {
+    if (H.mainCam() !== 1) H.setMain(1);              // tripwires and regions are drawn on CAM-01's picture
     X.edit = { mode, p0: null, p1: null };
     const st = $('stage');
     ed.setAttribute('viewBox', '0 0 ' + st.offsetWidth + ' ' + st.offsetHeight);

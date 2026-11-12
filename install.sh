@@ -33,6 +33,8 @@ if [ ${#missing[@]} -gt 0 ]; then
   echo "install them with:  sudo apt install ${missing[*]}" >&2
   exit 1
 fi
+# optional: a USB webcam as second camera (CAM-02) is read with v4l2-ctl
+command -v v4l2-ctl >/dev/null || echo "note: for a USB webcam (CAM-02) also install v4l-utils" >&2
 
 # ---- 2. service account: an existing service user is kept as it is
 SVC=$(systemctl show -p User --value picam.service 2>/dev/null || true)

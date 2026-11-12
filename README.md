@@ -21,6 +21,8 @@ Raspberry Pi OS 13 (trixie), Picamera2 0.3.
 - Imaging panel: manual or auto exposure, slow shutter for low light (up to 3 s),
   white balance, 50/60 Hz anti-flicker, tone, profiles (DAY, STARLIGHT, ACTION, INDOOR)
 - Sensor zoom up to 6x with click-to-aim, live sensor readback (shutter, gain, lux, colour temperature)
+- Optional second camera: plug in a USB webcam and it appears as CAM-02 with its own live view,
+  motion clips and photos in the same archive ([CONFIGURATION.md](docs/CONFIGURATION.md#usb-webcam-cam-02))
 
 **Detection**
 - Motion detection with editable zones (16x12 grid drawn on the picture)
@@ -66,6 +68,12 @@ Install the packages (`python3-picamera2` also brings PyAV, libcamera, numpy and
 
 ```bash
 sudo apt install python3-picamera2 python3-piexif ffmpeg curl
+```
+
+Only for a USB webcam as second camera (CAM-02):
+
+```bash
+sudo apt install v4l-utils
 ```
 
 Get the code:

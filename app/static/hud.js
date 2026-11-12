@@ -6,7 +6,8 @@
    filters, layout (aspect, rotation), motion zones, tracker, SIGNAL scope, telemetry,
    event log, animation loop, status, tape, archive, modules (alerts, automation,
    timelapse, optics), boot.
-   hud2.js adds the second deck through window.HUD and HOOKS (see the end of this file). */
+   hud2.js adds the second deck and cam2.js the second camera (main/side view) through
+   window.HUD and HOOKS (see the end of this file). */
 'use strict';
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -19,24 +20,37 @@
     trk: null, lastBboxAt: 0, tagHtml: '', lastSeq: 0,
     wires: true, heat: false, trail: false, track: false,
     vz: { z: 1, cx: 0.5, cy: 0.5 },          // this viewer's own zoom (display coordinates)
+    main: 1, cam: null,                      // camera in the big viewport; view settings per camera
   };
-  // hud2.js (sensor, zoom, sentinel, forensics, evidence) plugs in through these
-  const HOOKS = { layout: [], tel: [], log: [], status: [], frame: [], tab: [], lists: [] };
+  // hud2.js (sensor, zoom, sentinel, forensics, evidence) and cam2.js (CAM-02, dual view) plug in
+  // through these; view = VIEW/RAW changed, main = the camera in the viewport changed
+  const HOOKS = { layout: [], tel: [], log: [], status: [], frame: [], tab: [], lists: [], view: [], main: [] };
   const run = (list, arg) => { for (const f of list) { try { f(arg); } catch (e) { console.error(e); } } };
 
   /* ---------------- prefs (per viewer, optional) ---------------- */
-  const PREFS = ['view', 'gain', 'grid', 'zonesVis', 'fx', 'tab', 'wires', 'heat', 'trail', 'track', 'raw'];
+  const PREFS = ['view', 'gain', 'grid', 'zonesVis', 'fx', 'tab', 'wires', 'heat', 'trail', 'track', 'raw', 'main', 'cam'];
   try {
     const p = JSON.parse(localStorage.getItem('picam.hud') || '{}');
     for (const k of PREFS) if (k in p) S[k] = p[k];
   } catch (e) { /* storage unavailable: defaults */ }
+  // VIEW, NV gain, RAW and FX belong to the camera in the big viewport: one set per camera
+  // (S.cam[1], S.cam[2]); S.view, S.gain, S.raw and S.fx are the set of the camera shown now.
+  const VIEWK = ['view', 'gain', 'raw', 'fx'];
+  const pickView = () => { const o = {}; for (const k of VIEWK) o[k] = S[k]; return o; };
+  let shown = 1;                         // the camera the S.view... set belongs to right now
   function savePrefs() {
+    S.cam[shown] = pickView();
     try {
       const o = {}; for (const k of PREFS) o[k] = S[k];
       localStorage.setItem('picam.hud', JSON.stringify(o));
     } catch (e) { /* ignore */ }
   }
   if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches && !localStorage.getItem('picam.hud')) S.fx = 'lo';
+  {
+    const c = S.cam && typeof S.cam === 'object' ? S.cam : {};
+    S.cam = { 1: Object.assign(pickView(), c[1]), 2: Object.assign({ view: 'norm', gain: 2, raw: false, fx: S.fx }, c[2]) };
+    Object.assign(S, S.cam[1]);          // CAM-01 is shown until the status says there is a CAM-02
+  }
 
   /* ---------------- helpers ---------------- */
   async function api(path, body) {
@@ -107,6 +121,7 @@
   /* ---------------- live feed + view filters ---------------- */
   function feedImg() { return $('stage').querySelector('img'); }
   function setLive(on) {
+    on = on && mainCam() === 1;          // CAM-02 in the viewport: CAM-01's stream is closed
     let img = feedImg();
     if (on && !img) {
       img = document.createElement('img');
@@ -124,17 +139,19 @@
   }
   // RAW = the live stream exactly as the Pi sends it: no colour filter, no scan lines,
   // vignette or grain, no HUD lines or overlays on the picture (CSS: body.raw in hud.css).
+  const viewClass = () => (S.raw ? '' : S.view === 'nv' ? 'v-nv' + S.gain : S.view === 'mono' ? 'v-mono' : '');
+  const viewLabel = () => (S.raw ? 'VIEW RAW' : 'VIEW ' + (S.view === 'nv' ? 'NV G' + S.gain : S.view.toUpperCase()));
   function applyView() {
     const img = feedImg();
-    if (img) img.className = S.raw ? '' : S.view === 'nv' ? 'v-nv' + S.gain : S.view === 'mono' ? 'v-mono' : '';
+    if (img) img.className = viewClass();
     document.body.classList.toggle('raw', S.raw);
     $('b-raw').classList.toggle('on', S.raw);
     for (const b of $('views').children) b.classList.toggle('on', !S.raw && b.dataset.view === S.view);
     for (const b of $('gains').children) b.classList.toggle('on', Number(b.dataset.gain) === S.gain);
     $('gains').classList.toggle('live', !S.raw && S.view === 'nv');
     const ls = S.st && S.st.live_size;
-    $('v-mode').textContent = (S.raw ? 'VIEW RAW' : 'VIEW ' + (S.view === 'nv' ? 'NV G' + S.gain : S.view.toUpperCase())) +
-      (ls ? ' · PREVIEW ' + ls[0] + 'X' + ls[1] : '');
+    $('v-mode').textContent = viewLabel() + (ls ? ' · PREVIEW ' + ls[0] + 'X' + ls[1] : '');
+    run(HOOKS.view);
   }
   $('views').onclick = (e) => { const v = e.target.dataset && e.target.dataset.view; if (v) { S.view = v; S.raw = false; applyView(); savePrefs(); } };
   $('b-raw').onclick = () => { S.raw = !S.raw; applyView(); savePrefs(); };
@@ -151,7 +168,45 @@
   $('b-zonesv').onclick = () => { S.zonesVis = !S.zonesVis; applyToggles(); drawZones(); savePrefs(); };
   $('b-fx').onclick = () => { S.fx = S.fx === 'hi' ? 'lo' : 'hi'; applyToggles(); savePrefs(); };
 
+  /* ---------------- main camera: which one fills the viewport (this viewer only) ---------------- */
+  // A second camera (status.cam2, drawn by cam2.js) can take the big viewport; CAM-01 then shows
+  // in cam2.js's side panel. Nothing is sent to the node: only this browser changes.
+  // body[data-main] lets hud.css hide what belongs to the other camera (.m1 / .m2).
+  // A network CAM-02 is configured, so it counts even before it first ran; a webcam once found. One the
+  // viewer switched on or off by its own power counts too, else a CAM-02 off since boot could not be turned on.
+  const has2 = () => {
+    const c = S.st && S.st.cam2, p = c && c.settings && c.settings.power;
+    return !!(c && c.enabled && (c.seen || c.on || c.source === 'rtsp' || p === 'on' || p === 'off'));
+  };
+  const mainCam = () => (S.main === 2 && has2() ? 2 : 1);
+  function syncMain() {
+    const m = mainCam();
+    document.body.classList.toggle('has2', has2());
+    document.body.dataset.main = String(m);
+    if (m === shown) return false;
+    S.cam[shown] = pickView();
+    Object.assign(S, S.cam[m]);
+    shown = m;
+    if (zEditing) zoneMode(false);
+    S.trk = null;
+    applyView(); applyToggles();
+    run(HOOKS.main, m);
+    return true;
+  }
+  function setMain(n) {
+    S.main = n === 2 ? 2 : 1;
+    const changed = syncMain();
+    savePrefs();
+    if (changed) { setLive(!!(S.st && S.st.camera_on) && !document.hidden); layout(); }
+  }
+
   /* ---------------- layout: aspect, rotation, HUD geometry ---------------- */
+  // what the viewport shows: CAM-01's preview, or CAM-02 (cam2.js gives HUD.geo2)
+  function geo() {
+    const g2 = mainCam() === 2 && window.HUD && window.HUD.geo2 ? window.HUD.geo2() : null;
+    if (g2) return { two: true, size: g2.size, src: g2.src, q: g2.rot % 180 !== 0 };
+    return { two: false, size: S.st && S.st.live_size ? S.st.live_size : [4, 3], src: S.st && S.st.main_size ? S.st.main_size : [1280, 960], q: quarter() };
+  }
   // rotation plus this viewer's zoom, as one transform on the stage (image + stream-space overlays)
   function stageTransform() {
     const vp = $('viewport'), stage = $('stage'), r = rot(), z = S.vz;
@@ -161,21 +216,27 @@
     stage.style.transform = (quarter() ? 'translate(-50%, -50%) ' : '') + zoom + (r ? 'rotate(' + r + 'deg)' : '');
   }
   function layout() {
-    const vp = $('viewport'), stage = $('stage');
-    const [lw, lh] = S.st && S.st.live_size ? S.st.live_size : [4, 3];
-    if (quarter()) {
+    const vp = $('viewport'), stage = $('stage'), g = geo();
+    const [lw, lh] = g.size;
+    vp.style.setProperty('--ar', (g.q ? lh / lw : lw / lh).toFixed(4));    // full screen size (hud.css)
+    if (g.q) {
       vp.style.aspectRatio = lh + ' / ' + lw;
       vp.style.maxWidth = 'calc(78vh * ' + lh + ' / ' + lw + ')';
-      stage.style.inset = 'auto';
-      stage.style.width = vp.clientHeight + 'px';
-      stage.style.height = vp.clientWidth + 'px';
-      stage.style.left = '50%'; stage.style.top = '50%';
     } else {
       vp.style.aspectRatio = lw + ' / ' + lh;
       vp.style.maxWidth = '';
-      stage.removeAttribute('style');
     }
-    stageTransform();
+    if (!g.two) {                    // CAM-02's stage is placed by cam2.js (HOOKS.layout)
+      if (g.q) {
+        stage.style.inset = 'auto';
+        stage.style.width = vp.clientHeight + 'px';
+        stage.style.height = vp.clientWidth + 'px';
+        stage.style.left = '50%'; stage.style.top = '50%';
+      } else {
+        stage.removeAttribute('style');
+      }
+      stageTransform();
+    }
     drawHud();
     drawZones();
     run(HOOKS.layout);
@@ -189,8 +250,8 @@
     if (!W || !H) return;
     hud.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
     hud.textContent = '';
-    const ms = S.st && S.st.main_size ? S.st.main_size : [1280, 960];
-    const [srcW, srcH] = quarter() ? [ms[1], ms[0]] : ms;
+    const gm = geo(), ms = gm.src;               // null: size not known yet, rulers without numbers
+    const [srcW, srcH] = !ms ? [0, 0] : gm.q ? [ms[1], ms[0]] : ms;
     if (S.grid) {
       const defs = svg('defs', {}, hud);
       const pat = svg('pattern', { id: 'dotg', width: 16, height: 16, patternUnits: 'userSpaceOnUse' }, defs);
@@ -212,12 +273,12 @@
     for (let i = 1; i < 32; i++) {
       const x = Math.round(W * i / 32) + .5, major = i % 8 === 0;
       tick.push('M' + x + ' ' + (H - m - 2) + 'v' + (major ? -8 : -4));
-      if (major) svg('text', { x: x + 3, y: H - m - 4, class: 't' }, hud).textContent = Math.round(srcW * i / 32);
+      if (major && ms) svg('text', { x: x + 3, y: H - m - 4, class: 't' }, hud).textContent = Math.round(srcW * i / 32);
     }
     for (let i = 1; i < 24; i++) {
       const y = Math.round(H * i / 24) + .5, major = i % 6 === 0;
       tick.push('M' + (m + 2) + ' ' + y + 'h' + (major ? 8 : 4));
-      if (major) svg('text', { x: m + 12, y: y + 3, class: 't' }, hud).textContent = Math.round(srcH * i / 24);
+      if (major && ms) svg('text', { x: m + 12, y: y + 3, class: 't' }, hud).textContent = Math.round(srcH * i / 24);
     }
     svg('path', { d: tick.join(''), class: 'l2' }, hud);
     // centre reticle
@@ -280,6 +341,7 @@
   });
   for (const t of ['pointerup', 'pointercancel']) zc.addEventListener(t, () => { zPaint = null; });
   function zoneMode(on) {
+    if (on && mainCam() !== 1) setMain(1);       // zones belong to CAM-01's picture
     zEditing = on;
     zDraft = on ? zonesFrom(S.feat ? S.feat.zones : null) : null;
     $('zonebar').hidden = !on;
@@ -321,7 +383,7 @@
     const W = vp.clientWidth, H = vp.clientHeight;
     const fresh = t && t.on && t.bbox;
     if (fresh) S.lastBboxAt = now;
-    if (!t || !t.on || zEditing || (!fresh && now - S.lastBboxAt > 1500) || !W) {
+    if (!t || !t.on || zEditing || mainCam() !== 1 || (!fresh && now - S.lastBboxAt > 1500) || !W) {   // CAM-01 data only
       if (S.trk) { trk.textContent = ''; tag.hidden = true; S.trk = null; S.tagHtml = ''; }
       return;
     }
@@ -486,7 +548,7 @@
     const st = S.st; if (!st) return;
     const p = $('b-power');
     p.disabled = S.busy;
-    p.textContent = st.camera_on ? 'CAM OFF' : 'CAM ON';
+    p.textContent = st.camera_on ? 'CAM-01 OFF' : 'CAM-01 ON';       // CAM-02 has its own power (cam2.js)
     p.className = 'btn ' + (st.camera_on ? 'btn-danger' : 'btn-pri');
     $('b-snap').disabled = S.busy || !st.camera_on;
     for (const b of $('modes').children) { b.classList.toggle('on', b.dataset.mode === st.mode); b.disabled = S.busy; }
@@ -503,6 +565,7 @@
     $('t-temp').textContent = st.cpu_temp == null ? '--.-°C' : st.cpu_temp.toFixed(1) + '°C';
     $('t-load').textContent = st.load == null ? '-.--' : st.load.toFixed(2);
     renderControls();
+    syncMain();           // a CAM-02 that appears or goes away can change what the viewport shows
     setLive(st.camera_on && !document.hidden);
     const ms = st.main_size || [0, 0];
     applyView();          // the label shows the preview size, which follows the settings
@@ -513,12 +576,13 @@
     $('k-bit').textContent = st.bitrate_mbps.toFixed(1) + ' MBPS' + (st.quality ? ' · ' + st.quality.toUpperCase() : '');
     $('k-rot').textContent = st.rotation + '° / ' + (st.mirror ? 'ON' : 'OFF');
     $('k-zones').textContent = st.zones_active ? 'MASKED' : 'FULL FRAME';
-    $('k-store').textContent = st.recordings + ' / ' + st.recordings_gb.toFixed(2) + ' GB';
+    $('k-store').textContent = st.recordings + ' / ' + (st.storage_gb != null ? st.storage_gb : st.recordings_gb).toFixed(2) + ' OF ' + st.max_gb + ' GB';
     $('k-disk').textContent = st.disk_free_gb.toFixed(1) + ' GB';
     $('k-mem').textContent = st.mem_free_mb == null ? '---' : st.mem_free_mb + ' / ' + st.mem_total_mb + ' MB';
     $('k-up').textContent = upStr(st.uptime);
     $('k-last').textContent = st.last_motion ? st.last_motion.slice(5) : '---';
-    $('f-policy').textContent = 'RETENTION ' + st.retention_days + 'D OR ' + st.max_gb + ' GB';
+    $('f-policy').textContent = st.retention_days > 0 ? 'RETENTION ' + st.retention_days + 'D OR ' + st.max_gb + ' GB'
+      : 'LOOP ' + st.max_gb + ' GB // OLDEST DELETED FIRST';
     if (st.error && !st.camera_on) msg('CAMERA FAULT: ' + st.error, 'bad');
     layout();
     run(HOOKS.status, st);
@@ -616,7 +680,7 @@
       const tr = document.createElement('tr'); if (live) tr.className = 'live';
       tr.innerHTML = '<td class="th">' + (r.thumb ? '<img loading="lazy" alt="" src="/files/thumbs/' + encodeURIComponent(r.name) + '.jpg">' : '') + '</td>' +
         '<td>' + r.name.slice(0, 10) + '</td><td>' + r.name.slice(11, 19).replace(/-/g, ':') + '</td>' +
-        '<td class="' + (mot ? 't-mot' : 't-cont') + '">' + (live ? '● LIVE' : mot ? 'MOT' : 'CONT') + '</td>' +
+        '<td class="' + (mot ? 't-mot' : 't-cont') + '">' + (live ? '● LIVE' : mot ? 'MOT' : 'CONT') + (r.name.includes('_cam2') ? ' C2' : '') + '</td>' +
         '<td>' + dur(r.dur) + '</td><td>' + size(r.size) + '</td>' +
         '<td class="seal">' + (r.locked ? '<span class="warn">LOCKED</span> ' : '') +
         (r.sha ? '<span title="SHA-256 ' + esc(r.sha) + '...">' + esc(r.sha.slice(0, 8)) + '</span>' : '<span class="dim">' + (live ? 'OPEN' : 'UNSEALED') + '</span>') + '</td>';
@@ -646,7 +710,7 @@
           const a = document.createElement('a'); a.href = '/files/snapshots/' + encodeURIComponent(s.name); a.target = '_blank';
           const src = s.thumb ? '/files/thumbs/' + encodeURIComponent(s.name) + '.jpg' : a.href;   // 5MP stills list by thumbnail
           a.innerHTML = '<img loading="lazy" alt="" src="' + src + '"><span>' + esc(s.name.slice(0, 10) + ' ' + s.name.slice(11, 19).replace(/-/g, ':')) +
-            (s.full ? ' · 5MP ' + size(s.size) : '') + '</span>';
+            (s.full ? ' · 5MP ' + size(s.size) : '') + (s.name.includes('_cam2') ? ' · CAM-02' : '') + '</span>';
           box.append(a);
         }
       }
@@ -844,6 +908,8 @@
   /* ---------------- boot ---------------- */
   window.HUD = { S, HOOKS, $, api, svg, esc, msg, flash, clamp, dur, size, clockStr, rot, quarter, mapPt, mapBox, toStream,
     layout, stageTransform, refresh, loadLists, loadSettings, openPlayer, savePrefs, act, setLive, feedImg,
+    has2, mainCam, setMain, viewClass, viewLabel,
+    geo2: null,                      // cam2.js: CAM-02's picture { size, src, rot } while it is main
     editing: () => zEditing };
   applyView(); applyToggles();
   showTab(S.tab);

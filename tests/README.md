@@ -49,6 +49,18 @@ Run one case per process.
 
 Start the service again afterwards: `sudo systemctl start picam`.
 
+## USB webcam (CAM-02)
+
+```bash
+python3 tests/live_usbcam.py 25 640x480
+```
+
+Finds the webcam, lists its formats, records a 25 s clip and takes a photo into a temporary
+folder, and checks frame rate, capture memory, encoder, MP4 codec, size and length. Uses only
+the webcam, so the service can keep running, unless the installed service runs CAM-02 itself
+(then stop it first). Saves crops of the burned-in time next to the files. On a Pi Zero 2 W
+stay at 640x480: see [CAMERA-NOTES.md](../docs/CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w).
+
 ## Live tests (change the running camera for a few minutes)
 
 They log in through `dev/api.sh`, which reads the web login from `/etc/picam/config.json`

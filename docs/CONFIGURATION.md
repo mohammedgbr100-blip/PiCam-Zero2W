@@ -32,9 +32,12 @@ The config can also be loaded from another path with the `PICAM_CONFIG` environm
 | Key | Default | Meaning |
 |---|---|---|
 | `data_dir` | `"/var/lib/picam"` | recordings, photos and state files |
-| `retention_days` | `7` | delete clips older than this |
-| `max_gb` | `25` | keep the recordings folder under this size (oldest go first) |
-| `min_free_gb` | `3` | keep at least this much free disk space |
+| `retention_days` | `7` | also delete camera files older than this; `0` = no age limit (keep everything until `max_gb`, like a video recorder) |
+| `max_gb` | `25` | all camera files together (both cameras' clips, photos, timelapse) stay under this size: the oldest go first, whatever their kind |
+| `min_free_gb` | `3` | keep at least this much free disk space (oldest camera files go first) |
+
+Loop recording, e.g. 40 GB and no age limit: `sudo picamctl config max_gb 40`, then
+`sudo picamctl config retention_days 0`. The rules are in [app/storage.py](../app/storage.py).
 | `segment_minutes` | `10` | length of continuous-recording files |
 
 Locked evidence files are never deleted by retention.
@@ -50,6 +53,33 @@ Locked evidence files are never deleted by retention.
 | `timestamp` | `true` | burn date and time into recordings |
 | `timestamp_live` | `false` | also burn it into the live stream (the page already shows a clock; snapshots get a stamp anyway) |
 | `boot_camera` | `"last"` | `"last"`: restore on/off from before. `"on"`: always start the camera with the service |
+
+### USB webcam (CAM-02)
+
+`usb_camera` is an object with any of the keys below, or `false` to switch CAM-02 off. Example:
+`sudo picamctl config usb_camera '{"width": 640, "height": 480}'`.
+CAM-02 uses the main camera's on/off switch and recording mode, and the `pre_seconds`,
+`post_seconds`, `segment_minutes`, `motion_*` and `timestamp` keys above. See
+[app/usbcam.py](../app/usbcam.py).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | use a USB webcam whenever one is plugged in (nothing happens without one) |
+| `device` | `"auto"` | the first UVC camera found, or a path such as `/dev/video1` or `/dev/v4l/by-id/usb-...-video-index0` |
+| `width`, `height` | `640`, `480` | size asked from the webcam; if it does not offer it, the largest size that fits. On a Pi Zero 2 W keep 640x480: see [CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w) |
+| `fps` | `10` | frame rate of the live view and the clips (1-30) |
+| `format` | `"auto"` | `"mjpeg"` (passed through, almost no CPU), `"yuyv"` (raw, compressed on the Pi, kept at 640x480 or less), or auto: MJPEG when offered |
+| `encoder` | `"auto"` | `"h264_v4l2m2m"` (hardware), `"libx264"` (CPU), or auto: hardware, and CPU if a clip fails to start |
+| `bitrate` | `1500000` | H.264 bitrate of the clips |
+| `record` | `true` | `false`: live view and photos only |
+| `motion` | `true` | own motion detection (starts its clips in MOTION mode, sends its own Telegram photo) |
+| `live_fps` | `5` | frames a second the small CAM-02 panel on the page fetches (one picture at a time, so it holds no connection open); MAX and SRC show the full stream |
+
+CAM-02 needs `v4l-utils` (`sudo apt install v4l-utils`): the webcam is read with `v4l2-ctl`.
+
+Measured with a Logitech C922: MJPEG frames are about 66 KB at 640x480 and 178 KB at 1280x720,
+so the panel at 5 fps needs about 2.6 Mbps of Wi-Fi at 640x480 (7 Mbps at 1280x720) and the
+full stream at 10 fps twice that. Lower `live_fps` if the page stutters.
 
 ### Performance and heat
 
