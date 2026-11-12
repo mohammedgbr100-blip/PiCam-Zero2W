@@ -1,17 +1,31 @@
 """Tamper-evident ledger for PiCam recordings and photos.
 
 Every finished clip / photo is hashed (SHA-256) and written to an append-only log in which
-each line also carries the hash of the previous line. Changing or removing a file, or editing
-any earlier line of the log, breaks the chain from that point on, and verify() shows where.
-Deletions (by the user or by retention) are logged too, so a missing file is explainable.
-The newest chain hash ("head") can be noted somewhere else (PiCam puts it in the daily
-Telegram report); a log that was rewritten as a whole would no longer end in that hash.
+each line also carries the hash of the previous line. Changing a file, or editing any earlier
+line of the log, breaks the chain from that point on, and verify_chain() shows every break.
+Deletions (by the user or by retention), locks and unlocks are logged too, so a missing file
+is explainable.
+
+What it can and cannot prove:
+- Against someone who only has the web login it is a reliable audit trail: the log cannot be
+  edited through the web, and every delete, lock and unlock is recorded.
+- Against someone who can write to the data folder it proves less. The chain is not keyed, so a
+  whole log rewritten consistently still verifies by itself. Three things narrow that gap:
+  install.sh makes evidence.log append-only (chattr +a: even the service account cannot rewrite
+  or truncate it), the running service compares the log with the head it last wrote, and the
+  full head hash goes out in the daily Telegram report so it can be checked from outside.
+- A file sealed a second time with different content is recorded as "reseal" and reported as
+  RESEALED, never silently as INTACT.
+
+A power cut in the middle of a line leaves a torn line; on the next start a "repair" record
+names it, and verification continues past it.
 
 Locked files are skipped by retention and cannot be deleted from the web page.
 """
 import hashlib
 import json
 import os
+import tempfile
 import threading
 import time
 
@@ -37,18 +51,36 @@ def file_sha256(path, pause=0.004):
     return h.hexdigest()
 
 
+def _record(line):
+    """Parse one ledger line; None when it is not a well-formed record."""
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(rec, dict):
+        return None
+    try:
+        int(rec["seq"]), str(rec["h"]), str(rec["prev"]), str(rec["op"])
+        if not isinstance(rec.get("file"), (str, type(None))):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return rec
+
+
 class Evidence:
     def __init__(self, data_dir, dirs):
         """dirs: {"recordings": path, "snapshots": path}"""
         self.dirs = dirs
         self.path = os.path.join(data_dir, "evidence.log")
         self.locks_path = os.path.join(data_dir, "evidence_locks.json")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.seq = 0
         self.head = GENESIS
-        self.sealed = {}            # name -> {"sha", "size", "t", "seq", "kind"}
+        self.sealed = {}            # name -> {"sha", "size", "t", "seq", "kind", "resealed"}
         self.locked = set()
-        self.damaged = None         # line number of the first unreadable log line
+        self.damaged = None         # line number of the first unreadable line nothing repaired
+        self.repaired = []          # torn lines that a repair record accounts for
         self._load()
 
     # ------------------------------------------------------------ storage
@@ -58,37 +90,66 @@ class Evidence:
                 raw = f.read()
         except OSError:
             raw = b""
-        for n, line in enumerate(raw.splitlines(), 1):
+        lines = raw.split(b"\n")
+        torn = None                 # a last line without newline that is not a record
+        bad = []
+        ledger_locks = {}
+        for n, line in enumerate(lines, 1):
             if not line.strip():
                 continue
-            try:
-                rec = json.loads(line)
-                seq, h, op, name = int(rec["seq"]), str(rec["h"]), rec["op"], rec["file"]
-            except (ValueError, KeyError, TypeError):
-                self.damaged = self.damaged or n
+            rec = _record(line)
+            if rec is None:
+                bad.append(n)
+                if n == len(lines) and not raw.endswith(b"\n"):
+                    torn = n
                 continue
-            self.seq, self.head = seq, h
-            if op == "seal":
+            op, name = rec["op"], rec.get("file")
+            self.seq, self.head = int(rec["seq"]), str(rec["h"])
+            if op == "repair":
+                if rec.get("damaged_line") in bad:
+                    self.repaired.append(rec["damaged_line"])
+            elif op in ("seal", "reseal"):
+                old = self.sealed.get(name) or {}
                 self.sealed[name] = {"sha": rec.get("sha"), "size": rec.get("size"), "t": rec.get("t"),
-                                     "seq": seq, "kind": rec.get("kind", "recordings")}
+                                     "seq": int(rec["seq"]), "kind": rec.get("kind", "recordings"),
+                                     "resealed": op == "reseal" or bool(old.get("resealed"))}
             elif op in ("delete", "expire"):
                 self.sealed.pop(name, None)
+                ledger_locks.pop(name, None)
+            elif op in ("lock", "unlock"):
+                ledger_locks[name] = op == "lock"
         if raw and not raw.endswith(b"\n"):     # power cut in the middle of a line
             try:
                 with open(self.path, "ab") as f:
                     f.write(b"\n")
+                if torn:
+                    self._append("repair", None, None, extra={"damaged_line": torn})
+                    self.repaired.append(torn)
             except OSError:
                 pass
+        unrepaired = [n for n in bad if n not in self.repaired]
+        self.damaged = unrepaired[0] if unrepaired else None
+        # locks: the file, plus every lock the ledger says is still on (so a lost or edited
+        # locks file can never quietly unlock evidence)
         try:
             with open(self.locks_path) as f:
-                self.locked = {str(x) for x in json.load(f)}
+                saved = json.load(f)
+            self.locked = {str(x) for x in saved} if isinstance(saved, list) else set()
         except (OSError, ValueError, TypeError):
             self.locked = set()
+        from_ledger = {name for name, on in ledger_locks.items() if on and name}
+        if from_ledger - self.locked:
+            self.locked |= from_ledger
+            try:
+                self._save_locks()
+            except OSError:
+                pass
 
-    def _append(self, op, name, kind, size=None, sha=None):
+    def _append(self, op, name, kind, size=None, sha=None, extra=None):
         with self.lock:
             rec = {"seq": self.seq + 1, "t": round(time.time(), 3), "op": op, "kind": kind, "file": name,
                    "size": size, "sha": sha, "prev": self.head}
+            rec.update(extra or {})
             rec["h"] = _digest(rec)
             with open(self.path, "a") as f:
                 f.write(json.dumps(rec, separators=(",", ":")) + "\n")
@@ -98,46 +159,67 @@ class Evidence:
             return rec
 
     def _save_locks(self):
-        tmp = self.locks_path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(sorted(self.locked), f)
-        os.replace(tmp, self.locks_path)
+        with self.lock:
+            fd, tmp = tempfile.mkstemp(prefix=".locks-", dir=os.path.dirname(self.locks_path))
+            try:
+                with os.fdopen(fd, "w") as f:
+                    json.dump(sorted(self.locked), f)
+                os.replace(tmp, self.locks_path)
+            except BaseException:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise
 
     # ------------------------------------------------------------ operations
     def seal(self, path, kind="recordings"):
+        """Seal a finished file. Sealing the same content again does nothing; different content
+        under a name that is already sealed is recorded as "reseal" (and reported, see
+        verify_file), never as a fresh seal."""
         name = os.path.basename(path)
         size = os.path.getsize(path)
         sha = file_sha256(path)
-        rec = self._append("seal", name, kind, size, sha)
-        self.sealed[name] = {"sha": sha, "size": size, "t": rec["t"], "seq": rec["seq"], "kind": kind}
-        return rec
+        with self.lock:
+            old = self.sealed.get(name)
+            if old and old.get("sha") == sha:
+                return None
+            if old:
+                rec = self._append("reseal", name, kind, size, sha, extra={"old_sha": old.get("sha")})
+            else:
+                rec = self._append("seal", name, kind, size, sha)
+            self.sealed[name] = {"sha": sha, "size": size, "t": rec["t"], "seq": rec["seq"], "kind": kind,
+                                 "resealed": bool(old)}
+            return rec
 
     def forget(self, name, op, kind="recordings"):
         """Log that a file was removed (op: delete = by the user, expire = by retention)."""
-        known = self.sealed.pop(name, None)
-        try:
-            self._append(op, name, kind, known and known.get("size"), known and known.get("sha"))
-        except OSError:
-            pass
-        if name in self.locked:
-            self.locked.discard(name)
+        with self.lock:
+            known = self.sealed.pop(name, None)
             try:
-                self._save_locks()
+                self._append(op, name, kind, known and known.get("size"), known and known.get("sha"))
             except OSError:
                 pass
+            if name in self.locked:
+                self.locked.discard(name)
+                try:
+                    self._save_locks()
+                except OSError:
+                    pass
 
     def set_lock(self, name, on, kind="recordings"):
         if not os.path.isfile(os.path.join(self.dirs[kind], name)):
             raise FileNotFoundError(name)
-        if on == (name in self.locked):
-            return
-        if on:
-            self.locked.add(name)
-        else:
-            self.locked.discard(name)
-        self._save_locks()
-        known = self.sealed.get(name) or {}
-        self._append("lock" if on else "unlock", name, kind, known.get("size"), known.get("sha"))
+        with self.lock:
+            if on == (name in self.locked):
+                return
+            if on:
+                self.locked.add(name)
+            else:
+                self.locked.discard(name)
+            self._save_locks()
+            known = self.sealed.get(name) or {}
+            self._append("lock" if on else "unlock", name, kind, known.get("size"), known.get("sha"))
 
     # ------------------------------------------------------------ views
     def info(self, name):
@@ -145,31 +227,62 @@ class Evidence:
         return {"sha": s["sha"] if s else None, "locked": name in self.locked}
 
     def summary(self):
-        return {"records": self.seq, "head": self.head, "sealed": len(self.sealed),
-                "locked": len(self.locked), "damaged_line": self.damaged}
+        with self.lock:
+            return {"records": self.seq, "head": self.head, "sealed": len(self.sealed),
+                    "locked": len(self.locked), "damaged_line": self.damaged, "repaired_lines": list(self.repaired)}
 
     def verify_chain(self):
-        """Recompute every link. Returns where the chain first breaks, if it does."""
-        prev, n, first, last, broken = GENESIS, 0, None, None, None
+        """Recompute every link and report every break (not only the first). The chain must
+        also end where this service last wrote it: a log that is missing, shorter, or ends in
+        another hash than the one in memory was replaced or cut while PiCam ran."""
+        with self.lock:
+            want_seq, want_head = self.seq, self.head
+        prev, n, first, last = GENESIS, 0, None, None
+        breaks, repaired, pending = [], [], None
+        missing = False
         try:
             with open(self.path, "rb") as f:
                 for i, line in enumerate(f, 1):
                     if not line.strip():
                         continue
-                    try:
-                        rec = json.loads(line)
-                        ok = rec["prev"] == prev and rec["h"] == _digest(rec) and int(rec["seq"]) == n + 1
-                    except (ValueError, KeyError, TypeError):
-                        rec, ok = None, False
-                    if not ok:
-                        broken = {"line": i, "seq": rec.get("seq") if isinstance(rec, dict) else None}
-                        break
-                    prev, n = rec["h"], n + 1
-                    first = first or rec["t"]
-                    last = rec["t"]
+                    rec = _record(line)
+                    if rec is None:
+                        pending = i                       # unreadable: a repair may follow
+                        continue
+                    linked = rec["prev"] == prev and int(rec["seq"]) == n + 1
+                    selfok = rec["h"] == _digest(rec)
+                    after_gap = False
+                    if pending is not None:
+                        if rec["op"] == "repair" and rec.get("damaged_line") == pending and linked and selfok:
+                            repaired.append(pending)
+                        else:
+                            # the record after an unreadable line cannot link to it: that is
+                            # the same break, reported once
+                            breaks.append({"line": pending, "reason": "unreadable"})
+                            after_gap = True
+                        pending = None
+                    if not selfok:
+                        breaks.append({"line": i, "seq": rec.get("seq"), "reason": "record altered"})
+                    elif not linked and not after_gap:
+                        breaks.append({"line": i, "seq": rec.get("seq"), "reason": "chain link"})
+                    prev, n = rec["h"], n + 1             # resync on the record as it is
+                    first = first or rec.get("t")
+                    last = rec.get("t")
+            if pending is not None:
+                breaks.append({"line": pending, "reason": "unreadable"})
         except OSError:
-            pass
-        return {"ok": broken is None, "records": n, "head": prev, "broken": broken, "first": first, "last": last}
+            missing = True
+        problems = []
+        if missing and want_seq:
+            problems.append("ledger missing")
+        if n < want_seq:
+            problems.append(f"ledger shorter than written ({n} of {want_seq} records)")
+        elif want_seq and prev != want_head:
+            problems.append("ledger does not end with the last record this service wrote")
+        ok = not breaks and not problems
+        return {"ok": ok, "records": n, "head": prev, "broken": breaks[0] if breaks else None,
+                "breaks": breaks, "repaired_lines": repaired, "problems": problems,
+                "first": first, "last": last}
 
     def verify_file(self, name, kind="recordings"):
         path = os.path.join(self.dirs[kind], name)
@@ -179,5 +292,6 @@ class Evidence:
         if not s:
             return {"name": name, "state": "UNSEALED"}
         sha = file_sha256(path, pause=0.002)
-        return {"name": name, "state": "INTACT" if sha == s["sha"] else "MODIFIED",
-                "sha": sha, "sealed_sha": s["sha"], "sealed_at": s["t"], "seq": s["seq"]}
+        state = "MODIFIED" if sha != s["sha"] else "RESEALED" if s.get("resealed") else "INTACT"
+        return {"name": name, "state": state, "sha": sha, "sealed_sha": s["sha"], "sealed_at": s["t"],
+                "seq": s["seq"]}

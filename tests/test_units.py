@@ -267,10 +267,136 @@ check("an edited ledger line breaks the chain there", not v["ok"] and v["broken"
 del lines[1]
 open(E.path, "w").write("\n".join(lines) + "\n")
 check("a removed ledger line breaks the chain", not E.verify_chain()["ok"])
-with open(E.path, "a") as f:
-    f.write('{"seq": 9, "t": 1, "op": "se')          # power cut in the middle of a line
-E3 = evidence.Evidence(tmp, {"recordings": rec, "snapshots": rec})
-check("a torn last line is tolerated", E3.damaged is not None and open(E.path, "rb").read().endswith(b"\n"))
+
+# ---- 2.2 security fixes (a fresh ledger for each case)
+def fresh_ledger(name):
+    d = tempfile.mkdtemp(prefix="ev-" + name + "-", dir=tmp)
+    r = os.path.join(d, "recordings")
+    os.makedirs(r)
+    return d, r, evidence.Evidence(d, {"recordings": r, "snapshots": r})
+
+
+def clip(folder, name, data):
+    with open(os.path.join(folder, name), "wb") as f:
+        f.write(data)
+    return os.path.join(folder, name)
+
+
+d, r, L = fresh_ledger("torn")
+clip(r, "a.mp4", b"a" * 1000)
+L.seal(os.path.join(r, "a.mp4"))
+with open(L.path, "a") as f:
+    f.write('{"seq": 2, "t": 1, "op": "se')          # power cut in the middle of a line
+L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("torn last line gets a repair record", L2.damaged is None and L2.repaired == [2], str(L2.repaired))
+L2.seal(clip(r, "b.mp4", b"b" * 1000))
+v = L2.verify_chain()
+check("verification continues past a repaired line", v["ok"] and v["repaired_lines"] == [2] and v["records"] == 3, str(v))
+L3 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("a repaired line stays repaired after a restart", L3.damaged is None and L3.verify_chain()["ok"])
+
+d, r, L = fresh_ledger("mid")
+for x in "abc":
+    L.seal(clip(r, x + ".mp4", x.encode() * 500))
+lines = open(L.path).read().splitlines()
+lines[1] = lines[1][:20]                              # damaged in the middle, no repair
+open(L.path, "w").write("\n".join(lines) + "\n")
+v = L.verify_chain()
+check("a damaged middle line is reported and later records still checked",
+      not v["ok"] and [b["line"] for b in v["breaks"]] == [2] and v["records"] == 2, str(v))
+
+d, r, L = fresh_ledger("reseal")
+p = clip(r, "x.jpg", b"first")
+L.seal(p)
+check("sealing the same content again adds nothing", L.seal(p) is None and L.seq == 1)
+clip(r, "x.jpg", b"second")
+L.seal(p)
+check("new content under a sealed name is a reseal, not a fresh seal",
+      L.verify_file("x.jpg")["state"] == "RESEALED" and json.loads(open(L.path).read().splitlines()[-1])["op"] == "reseal")
+L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("RESEALED survives a restart", L2.verify_file("x.jpg")["state"] == "RESEALED")
+
+d, r, L = fresh_ledger("cut")
+for x in "abcd":
+    L.seal(clip(r, x + ".mp4", x.encode() * 500))
+lines = open(L.path).read().splitlines()
+open(L.path, "w").write("\n".join(lines[:2]) + "\n")   # tail cut off while the service runs
+v = L.verify_chain()
+check("a ledger cut short is detected", not v["ok"] and v["problems"], str(v))
+os.remove(L.path)
+v = L.verify_chain()
+check("a deleted ledger is a failure, not 'ok, 0 records'", not v["ok"] and "ledger missing" in v["problems"], str(v))
+
+d, r, L = fresh_ledger("locks")
+clip(r, "keep.mp4", b"k" * 800)
+L.seal(os.path.join(r, "keep.mp4"))
+L.set_lock("keep.mp4", True)
+os.remove(L.locks_path)                                 # locks file lost
+L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("locks are rebuilt from the ledger when the locks file is lost", "keep.mp4" in L2.locked)
+open(L.locks_path, "w").write("{not json")
+L3 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("a corrupt locks file cannot unlock evidence", "keep.mp4" in L3.locked)
+L3.set_lock("keep.mp4", False)
+L4 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+check("a real unlock still sticks", "keep.mp4" not in L4.locked)
+
+import threading  # noqa: E402
+d, r, L = fresh_ledger("race")
+for i in range(12):
+    clip(r, f"r{i}.mp4", bytes([i]) * 300)
+errs = []
+
+
+def toggler(i):
+    try:
+        for k in range(5):
+            L.set_lock(f"r{i}.mp4", k % 2 == 0)
+    except Exception as e:
+        errs.append(repr(e))
+
+
+ts = [threading.Thread(target=toggler, args=(i,)) for i in range(12)]
+[t.start() for t in ts]
+[t.join() for t in ts]
+check("concurrent lock changes keep the locks file valid", not errs and isinstance(json.load(open(L.locks_path)), list), str(errs[:2]))
+
+# ------------------------------------------------------------------ automation (presence)
+print("automation")
+import socket  # noqa: E402
+import automation  # noqa: E402
+my_mac, my_ip = bytes.fromhex("b827eb000001"), socket.inet_aton("192.168.1.10")
+phone = bytes.fromhex("aabbccddeeff")
+
+
+def arp_reply(eth_src, sender_mac, sender_ip, target_mac, target_ip):
+    return (target_mac + eth_src + b"\x08\x06" + bytes.fromhex("0001080006040002") + sender_mac
+            + socket.inet_aton(sender_ip) + target_mac + target_ip)
+
+
+ok_frame = arp_reply(phone, phone, "192.168.1.20", my_mac, my_ip)
+check("a genuine ARP reply to us is accepted",
+      automation.parse_arp_reply(ok_frame, my_mac, my_ip) == ("192.168.1.20", "AA:BB:CC:DD:EE:FF"))
+check("a reply addressed to another host is ignored",
+      automation.parse_arp_reply(arp_reply(phone, phone, "192.168.1.20", bytes(6), my_ip), my_mac, my_ip) is None)
+check("a reply whose Ethernet source differs from the MAC it claims is ignored",
+      automation.parse_arp_reply(arp_reply(bytes.fromhex("112233445566"), phone, "192.168.1.20", my_mac, my_ip), my_mac, my_ip) is None)
+
+armed = []
+cfg = {"schedule": {"enabled": True, "start": "00:00", "end": "23:59"},
+       "presence": {"enabled": True, "devices": [{"mac": "AA:BB:CC:DD:EE:FF", "name": "P"}], "away_minutes": 10}}
+A = automation.Automation(lambda: cfg, lambda why: armed.append(why), lambda why: armed.append("DISARM " + why))
+
+
+def broken_probe(devs):
+    raise OSError("wlan0 has no IPv4 address")
+
+
+A._probe = broken_probe
+A.last_desired = False
+A.evaluate()
+check("a failed presence check still arms (fail safe) and keeps the schedule",
+      armed and not armed[0].startswith("DISARM") and A.away is True and A.probe_error, str(armed))
 
 # ------------------------------------------------------------------ storage policy
 print("storage")

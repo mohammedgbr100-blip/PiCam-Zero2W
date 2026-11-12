@@ -24,7 +24,7 @@ The config can also be loaded from another path with the `PICAM_CONFIG` environm
 | `port` | `9000` | HTTP port |
 | `user` | `"admin"` | web login name |
 | `password` | `""` | web password. Empty = only programs on the Pi can use the API. Change with `sudo picamctl passwd` |
-| `localhost_read` | *(absent)* | absent: programs on the Pi are fully trusted. `true`: they may read status and other metadata without logging in, nothing else. `false`: they must log in like everyone else. New installs set `true` |
+| `localhost_read` | `true` | programs on the Pi may read status and other metadata without logging in; `false`: they must log in like everyone. Never more than metadata (before 2.2 a missing key meant full trust; install.sh now writes the key). |
 | `api_tokens` | `[]` | `[{"name", "sha256", "scopes"}]`, see [API.md](API.md#token-scopes) |
 
 ### Storage
@@ -34,10 +34,15 @@ The config can also be loaded from another path with the `PICAM_CONFIG` environm
 | `data_dir` | `"/var/lib/picam"` | recordings, photos and state files |
 | `retention_days` | `7` | also delete camera files older than this; `0` = no age limit (keep everything until `max_gb`, like a video recorder) |
 | `max_gb` | `25` | all camera files together (both cameras' clips, photos, timelapse) stay under this size: the oldest go first, whatever their kind |
-| `min_free_gb` | `3` | keep at least this much free disk space (oldest camera files go first) |
+| `min_free_gb` | `3` | keep at least this much free disk space (oldest camera files go first); below it new photos are refused (507) |
+| `max_snapshot_gb` | `2` | size cap for photos (oldest unlocked go first). Photos count towards `max_gb`, but a flood of photos can never take more than this from the recordings |
+| `snapshot_min_interval` | `2` | seconds between saved photos (SNAP, 5MP, API, both cameras together); faster requests get 429 |
 
 Loop recording, e.g. 40 GB and no age limit: `sudo picamctl config max_gb 40`, then
-`sudo picamctl config retention_days 0`. The rules are in [app/storage.py](../app/storage.py).
+`sudo picamctl config retention_days 0`. In this mode reaching `max_gb` is the normal loop and
+sends no alert; the `DISK FULL` event and the Telegram space alert come only when files go early:
+before `retention_days` (with an age limit), or because free space is below `min_free_gb`.
+The rules are in [app/storage.py](../app/storage.py) and `retention_pass()` in [app/picam.py](../app/picam.py).
 | `segment_minutes` | `10` | length of continuous-recording files |
 
 Locked evidence files are never deleted by retention.
@@ -125,6 +130,6 @@ A broken or outdated file is repaired on start: what can be kept is kept, the re
 
 Holds the Telegram bot token, so it is created with mode 0600. Sections: `telegram`, `zones`
 (16x12 grid of watched cells), `schedule` (`start`/`end` "HH:MM"), `presence` (phone MAC
-addresses, `away_minutes`), `auto` (`disarm_action`), `timelapse` (`interval` seconds) and
+addresses, `away_minutes`), `auto` (`disarm_action`: `keep_recording` = default since 2.2, alerts pause while someone is home and recording continues; `camera_off`; `live_only`), `timelapse` (`interval` seconds) and
 `intel` (tripwires, loiter, tamper, lights log, daily report time). Defaults: `FEATURE_DEFAULTS`
 in `picam.py` and `DEFAULTS` in `intel.py`.

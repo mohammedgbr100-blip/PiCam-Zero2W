@@ -56,8 +56,14 @@ def iface_info(ifname):
 
 
 def arp_scan(ifname, targets, timeout=2.0):
-    """Send ARP who-has for each target IP; return {ip: MAC} of replies."""
+    """Send ARP who-has for each target IP; return {ip: MAC} of replies.
+
+    Only replies addressed to this Pi (target MAC and IP are ours) whose Ethernet source is
+    the MAC they claim are counted. ARP has no authentication, so presence can still be faked
+    by someone on the network: it is a convenience signal, not a security control (see the
+    "keep_recording" disarm action)."""
     my_ip, _, my_mac = iface_info(ifname)
+    my_ip_b = socket.inet_aton(my_ip)
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806))
     try:
         s.bind((ifname, 0))
@@ -74,14 +80,24 @@ def arp_scan(ifname, targets, timeout=2.0):
                 data = s.recv(128)
             except socket.timeout:
                 continue
-            if len(data) < 42 or data[12:14] != b"\x08\x06" or struct.unpack("!H", data[20:22])[0] != 2:
-                continue
-            sip = socket.inet_ntoa(data[28:32])
-            if sip in want:
-                found[sip] = ":".join(f"{b:02X}" for b in data[22:28])
+            reply = parse_arp_reply(data, my_mac, my_ip_b)
+            if reply and reply[0] in want:
+                found[reply[0]] = reply[1]
         return found
     finally:
         s.close()
+
+
+def parse_arp_reply(data, my_mac, my_ip_b):
+    """(sender IP, sender MAC) of an ARP reply frame addressed to us, else None.
+    The frame must be an ARP reply whose target is our MAC and IP, and whose Ethernet source
+    is the MAC it claims (a reply sent to someone else, or forged on behalf of another
+    device's hardware address, is ignored)."""
+    if len(data) < 42 or data[12:14] != b"\x08\x06" or struct.unpack("!H", data[20:22])[0] != 2:
+        return None
+    if data[32:38] != my_mac or data[38:42] != my_ip_b or data[6:12] != data[22:28]:
+        return None
+    return socket.inet_ntoa(data[28:32]), ":".join(f"{b:02X}" for b in data[22:28])
 
 
 def subnet_hosts(ifname):
@@ -113,6 +129,7 @@ class Automation:
         self.last_desired = None
         self.last_sweep = 0.0
         self.last_error = None
+        self.probe_error = None     # why the last presence check failed (None = it worked)
         self._lock = threading.Lock()
         self._kick = threading.Event()
         self._fresh_config = False
@@ -185,14 +202,24 @@ class Automation:
             self.schedule_active = None
         devs = pres.get("devices") or []
         if pres.get("enabled") and devs:
-            self._probe(devs)
-            away_s = pres.get("away_minutes", 10) * 60
-            now = time.time()
-            with self._lock:
-                home = any(now - self.devices.get(d["mac"], {}).get("last_seen", 0) < away_s for d in devs)
-            self.away = not home
+            try:
+                self._probe(devs)
+                away_s = pres.get("away_minutes", 10) * 60
+                now = time.time()
+                with self._lock:
+                    home = any(now - self.devices.get(d["mac"], {}).get("last_seen", 0) < away_s for d in devs)
+                self.away = not home
+                self.probe_error = None
+                (arm_why if self.away else disarm_why).append("لا أحد في البيت" if self.away else "يوجد أحد في البيت")
+            except Exception as e:
+                # Fail safe: when presence cannot be measured (Wi-Fi down, jammed, interface
+                # without address) count it as "nobody home", and still apply the schedule.
+                # Before, the error left this function and the schedule was not applied either.
+                self.away = True
+                self.probe_error = str(e)
+                log.warning("presence check failed (%s): treated as nobody home", e)
+                arm_why.append("تعذّر فحص وجود الهواتف")
             signals.append(self.away)
-            (arm_why if self.away else disarm_why).append("لا أحد في البيت" if self.away else "يوجد أحد في البيت")
         else:
             self.away = None
         fresh, self._fresh_config = self._fresh_config, False

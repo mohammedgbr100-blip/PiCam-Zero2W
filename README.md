@@ -32,7 +32,9 @@ Raspberry Pi OS 13 (trixie), Picamera2 0.3.
 - Event index with region search: draw a box, get every event that passed through it
 
 **Evidence and alerts**
-- Every clip and photo is SHA-256 hashed into an append-only hash chain; edits or deletions show up
+- Every clip and photo is SHA-256 hashed into an append-only hash chain (append-only on disk too):
+  changed files, edited or missing ledger lines, re-sealed files and a cut-short ledger show up.
+  Someone with root on the Pi can still rewrite it; compare with the head hash in the daily report
 - Evidence lock: locked files are skipped by retention and cannot be deleted
 - Telegram: photo on motion, clip upload, daily report; queued and retried while offline
 - Automatic arming by daily schedule or when no known phone is on the Wi-Fi
@@ -153,10 +155,14 @@ install.sh           installer and updater
 
 ## Security
 
-- The web page, stream, photos and files always need the login.
-- Programs on the Pi itself may read status without logging in (`localhost_read`).
+- The web page, stream, photos, files and every action always need the login, also from the Pi itself.
+- Programs on the Pi may read status and other metadata without logging in (`localhost_read`,
+  on by default). A reverse proxy or SSH tunnel on the Pi makes every request look local, so
+  everyone behind it gets that metadata: keep `localhost_read` false if you run one.
 - Other programs can get scoped API tokens that never reach images or files.
-- Logins are locked for 5 minutes after 8 wrong passwords; cross-site requests are refused.
+- After 8 wrong passwords in 5 minutes an address is refused until those attempts are 5 minutes old;
+  cross-site requests are refused.
+- At most 48 connections (16 per address); a request head must arrive within 15 s.
 - The connection is plain HTTP. Keep the camera on your own network or behind a VPN;
   do not forward port 9000 to the internet.
 

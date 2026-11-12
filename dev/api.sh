@@ -7,11 +7,16 @@
 M=$1; P=$2; shift 2
 BODY="{}"
 if [ "$M" != GET ] && [ $# -gt 0 ]; then BODY=$1; shift; fi
-PORT=$(sudo python3 -c "import json;print(json.load(open('/etc/picam/config.json')).get('port',9000))")
-CONF=$(sudo python3 - <<'EOF'
+# isolated Python from /: nothing in the current folder is imported as root
+PORT=$(cd / && sudo python3 -I -c "import json;print(json.load(open('/etc/picam/config.json')).get('port',9000))")
+CONF=$(cd / && sudo python3 -I - <<'EOF'
 import json
 c = json.load(open('/etc/picam/config.json'))
-esc = lambda s: s.replace('\\', '\\\\').replace('"', '\\"')
+def esc(s):
+    s = str(s)
+    for a, b in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")):
+        s = s.replace(a, b)
+    return s
 print('user = "%s:%s"' % (esc(c.get('user', 'admin')), esc(c.get('password', ''))))
 EOF
 )

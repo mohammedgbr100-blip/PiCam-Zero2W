@@ -37,6 +37,7 @@ docs/CONFIGURATION.md (every config key), docs/CAMERA-NOTES.md (sensor quirks).
 import base64
 import collections
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -45,6 +46,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -73,7 +75,12 @@ from tg import call as tg_call
 from tg import find_chat as tg_find_chat
 from timelapse import Timelapse
 
-VERSION = "2.1"
+# Request heads are read and buffered before the login is checked. The standard library
+# allows 100 header lines of 64 KB (about 6.5 MB per connection); a browser needs far less.
+http.client._MAXHEADERS = 40
+http.client._MAXLINE = 8192
+
+VERSION = "2.2"
 CONFIG_PATH = os.environ.get("PICAM_CONFIG", "/etc/picam/config.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -104,6 +111,8 @@ DEFAULTS = {
     "min_free_gb": 3,
     "thermal_hot": 78,      # deg C: the governor lowers the frame rate above this
     "thermal_cool": 70,     # deg C: and restores it below this
+    "max_snapshot_gb": 2,   # photos have their own cap: they can never push recordings out
+    "snapshot_min_interval": 2,   # s between saved photos (SNAP, 5MP, API)
 }
 
 MODES = ("off", "motion", "continuous")
@@ -148,6 +157,49 @@ REPORT_STATE_PATH = os.path.join(DATA_DIR, "report_state.json")
 
 def _copy(o):
     return json.loads(json.dumps(o))
+
+
+def unique_name(folder, suffix):
+    """'YYYY-MM-DD_HH-MM-SS<suffix>', with -2, -3 ... added when that name already exists."""
+    base = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    for n in range(1, 1000):
+        name = base + (f"-{n}" if n > 1 else "") + suffix
+        if not os.path.exists(os.path.join(folder, name)):
+            return name
+    raise OSError("no free file name")
+
+
+def create_unique(folder, suffix, data):
+    """Write data to a new file named like unique_name(); never replaces an existing file
+    (a sealed photo must not be overwritten). Returns the name."""
+    for _ in range(20):
+        name = unique_name(folder, suffix)
+        try:
+            with open(os.path.join(folder, name), "xb") as f:
+                f.write(data)
+            return name
+        except FileExistsError:
+            continue
+    raise OSError("no free file name")
+
+
+_SNAP_GATE = {"t": 0.0}
+_SNAP_LOCK = threading.Lock()
+
+
+def snapshot_refusal():
+    """Why a new photo may not be saved now (None = allowed). Photos are rate-limited and
+    refused when the disk is low, so a flood of requests cannot fill the card and make
+    retention delete recordings."""
+    if shutil.disk_usage(DATA_DIR).free < CFG["min_free_gb"] * 1e9:
+        return 507, "disk almost full: photo refused (recordings keep the space)"
+    gap = float(CFG.get("snapshot_min_interval", 2))
+    with _SNAP_LOCK:
+        wait = _SNAP_GATE["t"] + gap - time.time()
+        if wait > 0:
+            return 429, f"one photo every {gap:g} s: try again in {wait:.1f} s"
+        _SNAP_GATE["t"] = time.time()
+    return None
 
 
 def _write_json(path, obj, mode=None):
@@ -740,7 +792,7 @@ class Camera:
             if not self.on:
                 return None, "camera is off"
             self.busy = "STILL"
-            name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + "_5mp.jpg"
+            name = unique_name(SNAP_DIR, "_5mp.jpg")      # never overwrite a sealed photo
             path = os.path.join(SNAP_DIR, name)
             err = None
             try:
@@ -882,14 +934,22 @@ class Camera:
                 old = json.load(f)
         except (OSError, ValueError):
             return
+        if not isinstance(old, dict):
+            old = {}
         n = 0
-        for name, meta in (old or {}).items():
+        for name, meta in old.items():
             path = os.path.join(REC_DIR, name)
             try:
-                if not NAME_RE.match(name) or os.path.getsize(path) == 0:
+                if not isinstance(name, str) or not NAME_RE.match(name) or os.path.getsize(path) == 0:
                     continue
             except OSError:
                 continue
+            # A clip that is already sealed was finished before the stop: processing it again
+            # would remux and re-seal it (and a planted entry could launder an edited clip).
+            if name in EVID.sealed:
+                continue
+            if not isinstance(meta, dict):
+                meta = {}
             with self._pend_lock:
                 self._pending[name] = meta
             with self._fin_cond:
@@ -1186,9 +1246,7 @@ class Camera:
         if not frame:
             return None
         os.makedirs(SNAP_DIR, exist_ok=True)
-        name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + ".jpg"
-        with open(os.path.join(SNAP_DIR, name), "wb") as f:
-            f.write(frame)
+        name = create_unique(SNAP_DIR, ".jpg", frame)
         size = "%dx%d" % (self.cfg["width"], self.cfg["height"]) if src == "main" else "PREVIEW"
         log_event("SNAP", name[11:19].replace("-", ":") + " " + size)
         return name
@@ -1337,7 +1395,7 @@ FEATURE_DEFAULTS = {
     "zones": None,
     "schedule": {"enabled": False, "start": "23:00", "end": "07:00"},
     "presence": {"enabled": False, "devices": [], "away_minutes": 10},
-    "auto": {"disarm_action": "camera_off"},
+    "auto": {"disarm_action": "keep_recording"},
     "timelapse": {"enabled": False, "interval": 60},
     "intel": _copy(intel_mod.DEFAULTS),
 }
@@ -1431,7 +1489,7 @@ def update_features(body):
                         devs.append({"mac": mac, "name": str(d.get("name", ""))[:30]})
                 fp["devices"] = devs
         if isinstance(body.get("auto"), dict) and "disarm_action" in body["auto"]:
-            if body["auto"]["disarm_action"] not in ("camera_off", "live_only"):
+            if body["auto"]["disarm_action"] not in ("keep_recording", "camera_off", "live_only"):
                 raise ValueError("bad disarm action")
             f["auto"]["disarm_action"] = body["auto"]["disarm_action"]
         if isinstance(body.get("timelapse"), dict):
@@ -1487,10 +1545,15 @@ def _stamp_now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+# Alerts paused by the "keep_recording" disarm action (someone is home): recording and the
+# event log go on, only Telegram messages about motion, clips and the intel detectors wait.
+ALERTS = {"paused": False}
+
+
 def on_motion_event():
     global _last_alert
     c = FEATURES["telegram"]
-    if not (TG.ready() and c.get("send_photo", True)):
+    if ALERTS["paused"] or not (TG.ready() and c.get("send_photo", True)):
         return
     now = time.time()
     if now - _last_alert < c.get("cooldown", 60):
@@ -1523,7 +1586,7 @@ def on_clip_ready(path, kind):
     except OSError:
         log.exception("seal %s", name)
     c = FEATURES["telegram"]
-    if kind == "motion" and TG.ready() and c.get("send_clips", True):
+    if kind == "motion" and not ALERTS["paused"] and TG.ready() and c.get("send_clips", True):
         cam = " · الكاميرا 2" if cam2.SUFFIX in name else ""
         TG.send_video(path, "🎥 مقطع الحركة " + name[:19].replace("_", " ") + cam)
 
@@ -1538,7 +1601,7 @@ TAMPER_TEXT = {
 def intel_emit(kind, msg, alert=False, data=None):
     """Events from the intelligence layer: always logged, sent to Telegram while armed."""
     log_event(kind, msg)
-    if not alert or not TG.ready():
+    if not alert or ALERTS["paused"] or not TG.ready():
         return
     data = data or {}
     key = kind + ":" + str(data.get("line") or data.get("tamper") or "")
@@ -1563,6 +1626,7 @@ def intel_emit(kind, msg, alert=False, data=None):
 
 
 def auto_arm(reason):
+    ALERTS["paused"] = False
     CAM.set_mode("motion")
     ok = CAM.start()
     save_state(CAM.on, CAM.mode)
@@ -1572,7 +1636,16 @@ def auto_arm(reason):
 
 
 def auto_disarm(reason):
-    if FEATURES["auto"].get("disarm_action") == "live_only":
+    action = FEATURES["auto"].get("disarm_action")
+    if action == "keep_recording":
+        # Phone presence can be faked on the network, so "someone is home" never stops the
+        # recording here: only the alerts pause until the next arm.
+        ALERTS["paused"] = True
+        log.info("auto disarm (alerts paused, recording continues): %s", reason)
+        log_event("AUTO", "ALERTS PAUSED // RECORDING CONTINUES")
+        TG.send_text("🔕 أُوقفت التنبيهات مؤقتاً والتسجيل مستمر: " + reason)
+        return
+    if action == "live_only":
         CAM.set_mode("off")
     else:
         CAM.stop()
@@ -1596,7 +1669,7 @@ TL = Timelapse(CAM.timelapse_frame, lambda: FEATURES["timelapse"],
 def on_cam2_motion():
     """CAM-02 motion event: its own photo alert, with its own cooldown."""
     c = FEATURES["telegram"]
-    if not (TG.ready() and c.get("send_photo", True)):
+    if ALERTS["paused"] or not (TG.ready() and c.get("send_photo", True)):
         return
     now = time.time()
     if now - _alert_at.get("cam2-motion", 0) < c.get("cooldown", 60):
@@ -1616,7 +1689,7 @@ def on_cam2_motion():
 def on_cam2_person():
     """The network camera's own person detection: a photo alert, its own cooldown."""
     c = FEATURES["telegram"]
-    if not TG.ready():
+    if ALERTS["paused"] or not TG.ready():
         return
     now = time.time()
     if now - _alert_at.get("cam2-person", 0) < c.get("cooldown", 60):
@@ -1694,29 +1767,61 @@ def camera_files(max_age=0):
 def retention_pass():
     """Storage policy (storage.py): over max_gb or under min_free_gb, the oldest camera files
     go first; with retention_days > 0 files older than that go too. Locked evidence and the
-    files being recorded stay."""
+    files being recorded stay. Photos are first held to their own cap (max_snapshot_gb), so a
+    flood of photos can take at most that much of max_gb away from recordings."""
     c = CFG
     keep = set(EVID.locked) | {n for n in (CAM.recording_file, CAM2.busy_ts()) if n}
-    files = camera_files()
-    free = shutil.disk_usage(DATA_DIR).free
     removed = freed = 0
-    for f, why in storage.plan(files, time.time(), c["retention_days"], c["max_gb"] * 1e9,
-                               free, c["min_free_gb"] * 1e9, keep):
+
+    def drop(f):
+        nonlocal removed, freed
         try:
             os.remove(f["path"])
         except OSError:
-            continue
+            return False
         removed += 1
         freed += f["size"]
         name = f["name"]
         if name.endswith(".ts"):                 # never sealed, thumbnail named after its MP4
             _remove_thumb(name[:-3] + ".mp4")
-            continue
-        if f["kind"] != "timelapse":
+        elif f["kind"] != "timelapse":
             EVID.forget(name, "expire", f["kind"])   # the ledger knows "expire" and "delete" only
             _remove_thumb(name)
+        return True
+
+    # 1. photos: their own size cap, oldest first
+    snaps = sorted((f for f in camera_files() if f["kind"] == "snapshots"), key=lambda f: f["name"])
+    snap_total = sum(f["size"] for f in snaps)
+    snap_cap = float(c.get("max_snapshot_gb", 2)) * 1e9
+    pruned = 0
+    for f in snaps:
+        if snap_total <= snap_cap:
+            break
+        if f["name"] not in keep and drop(f):
+            snap_total -= f["size"]
+            pruned += 1
+    if pruned:
+        log_event("HEALTH", f"PHOTO CAP // {pruned} oldest photo(s) removed")
+
+    # 2. all camera files together: age limit, max_gb, min_free_gb
+    free = shutil.disk_usage(DATA_DIR).free
+    short_of_disk = free < c["min_free_gb"] * 1e9
+    early = 0
+    for f, why in storage.plan(camera_files(), time.time(), c["retention_days"], c["max_gb"] * 1e9,
+                               free, c["min_free_gb"] * 1e9, keep):
+        if drop(f) and why == "space":
+            early += 1
+    # The owner must know when footage goes before its time. With an age limit every "space"
+    # deletion is early; without one (loop recording) reaching max_gb is the normal loop, and
+    # only a disk that is short of free space before max_gb is reached is worth an alert.
+    loop = not (c["retention_days"] and c["retention_days"] > 0)
+    if early and (short_of_disk or not loop):
+        gb = shutil.disk_usage(DATA_DIR).free / 1e9
+        log_event("HEALTH", f"DISK FULL // {early} file(s) deleted early, {gb:.1f} GB free")
+        _health_alert("space", f"🗑️ امتلأت مساحة التخزين: حُذف {early} ملف قبل موعده. المساحة الفارغة {gb:.1f} GB")
+
     # event thumbnails: older than the age limit, or (no age limit) older than every recording kept
-    if c["retention_days"] and c["retention_days"] > 0:
+    if not loop:
         cutoff = time.time() - c["retention_days"] * 86400
     else:
         recs = [f["mtime"] for f in list_files(REC_DIR, ".mp4")]
@@ -1851,7 +1956,8 @@ def report_text(rep):
     for lid, c in rep["tripwires"].items():
         lines.append(f"الخط {rep['tripwire_names'].get(lid, lid)}: دخول {c.get('in', 0)} / خروج {c.get('out', 0)}")
     ev = rep["evidence"]
-    lines.append(f"سجل الأدلة: {ev['records']} قيد، البصمة {ev['head'][:16]}")
+    # the full head hash, so the ledger can be checked later against this message
+    lines.append(f"سجل الأدلة: {ev['records']} قيد، البصمة الكاملة:\n{ev['head']}")
     return "\n".join(lines)
 
 
@@ -2038,6 +2144,9 @@ def status():
         "lowlight": CFG["imaging"]["lowlight"],
         # --- added in 2.1 ---
         "preview": CFG.get("preview", "standard"),
+        # --- added in 2.2 ---
+        "alerts_paused": ALERTS["paused"],
+        "presence_error": AUTO.probe_error,
         # share of the sensor's active area the current frames really use (from ScalerCrop)
         "fov_pct": fov_pct(CAM.sensor.get("crop")) if CAM.on else None,
         "time_synced": HEALTH["time_synced"],
@@ -2116,9 +2225,35 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "PiCam/" + VERSION
     protocol_version = "HTTP/1.1"
     timeout = 60        # a silent or vanished client frees its thread after a minute
+    HEAD_DEADLINE = 15  # s: the request line and headers must be complete by then
 
     def log_message(self, fmt, *args):
         log.debug("%s %s", self.client_address[0], fmt % args)
+
+    # The 60 s timeout is per read: a client sending one byte every few seconds would hold
+    # its thread for ever. A timer closes the connection if the request head is not complete
+    # within HEAD_DEADLINE (keep-alive waits for the next request count too).
+    def handle_one_request(self):
+        timer = threading.Timer(self.HEAD_DEADLINE, self._head_too_slow)
+        timer.daemon = True
+        self._head_timer = timer
+        timer.start()
+        try:
+            super().handle_one_request()
+        finally:
+            timer.cancel()
+
+    def parse_request(self):
+        ok = super().parse_request()      # reads the headers
+        self._head_timer.cancel()
+        return ok
+
+    def _head_too_slow(self):
+        self.close_connection = True
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     # Scoped API tokens (config "api_tokens": [{name, sha256, scopes}]) for other programs,
     # e.g. a home-automation bridge. A token only ever reaches metadata and arming, never
@@ -2130,8 +2265,9 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", "/api/camera"): "arm", ("POST", "/api/mode"): "arm",
         ("POST", "/api/snapshot"): "snapshot",
     }
-    # With "localhost_read" set, programs on this machine may read these without logging in.
-    # Pictures, streams, files and the page itself always need the account.
+    # Programs on this machine may read these without logging in ("localhost_read", on unless
+    # set to false). Pictures, streams, files, the page and every action always need the
+    # account: a reverse proxy or SSH tunnel on the Pi makes every request look local.
     LOCAL_OPEN = frozenset({"/api/status", "/api/settings", "/api/events", "/api/telemetry",
                             "/api/capabilities", "/api/imaging", "/api/intel", "/api/heatmap",
                             "/api/report", "/api/evidence"})
@@ -2141,8 +2277,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, {"error": msg})
         return False
 
-    # Auth order: Bearer token (scoped) -> localhost (fully trusted, or metadata-only when
-    # "localhost_read" is set in the config) -> Basic auth (web UI, picamctl).
+    # Auth order: Bearer token (scoped) -> localhost (metadata only, see LOCAL_OPEN)
+    # -> Basic auth (web UI, picamctl). Nothing is ever trusted because of its address alone.
     def _authorized(self):
         hdr = self.headers.get("Authorization", "")
         path = urlparse(self.path).path
@@ -2158,9 +2294,9 @@ class Handler(BaseHTTPRequestHandler):
                         t.get("name", "?"), self.command, path))
             return self._deny(401, "invalid token")
         if ip in ("127.0.0.1", "::1"):
-            if "localhost_read" not in CFG:
-                return "local"
-            if CFG.get("localhost_read") and self.command in ("GET", "HEAD") and path in self.LOCAL_OPEN:
+            # before 2.2 a config without "localhost_read" trusted local programs fully;
+            # now a missing key means metadata only, the same as true
+            if CFG.get("localhost_read", True) and self.command in ("GET", "HEAD") and path in self.LOCAL_OPEN:
                 return "local"
         if hdr.startswith("Basic ") and CFG.get("password"):
             if auth_blocked(ip):
@@ -2339,6 +2475,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._json_body()
         if path == "/api/camera":
+            ALERTS["paused"] = False            # an explicit choice ends an automatic pause
             on = bool(body.get("on"))
             ok = CAM.start() if on else (CAM.stop() or True)
             save_state(CAM.on, CAM.mode)
@@ -2347,6 +2484,7 @@ class Handler(BaseHTTPRequestHandler):
             mode = body.get("mode")
             if mode not in MODES:
                 return self._send(400, {"error": "mode must be one of " + ", ".join(MODES)})
+            ALERTS["paused"] = False
             CAM.set_mode(mode)
             save_state(CAM.on, CAM.mode)
             return self._send(200, status())
@@ -2407,7 +2545,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(502, {"error": "camera: %s" % e})
         if path == "/api/snapshot":
             two = str(body.get("cam", 1)) == "2"          # {"cam": 2}: the second camera
-            name = CAM2.snapshot() if two else CAM.snapshot()
+            cam = CAM2 if two else CAM
+            if not cam.on:
+                return self._send(409, {"error": "camera 2 is off" if two else "camera is off"})
+            refused = snapshot_refusal()                 # one gate for both cameras
+            if refused:
+                return self._send(refused[0], {"error": refused[1]})
+            try:
+                name = cam.snapshot()
+            except OSError as e:
+                return self._send(500, {"error": "could not save the photo: %s" % e})
             if not name:
                 return self._send(409, {"error": "camera 2 is off" if two else "camera is off"})
             try:
@@ -2418,6 +2565,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/still":
             if CAM.busy:
                 return self._send(409, {"error": "camera is busy"})
+            if not CAM.on:
+                return self._send(409, {"error": "camera is off"})
+            refused = snapshot_refusal()
+            if refused:
+                return self._send(refused[0], {"error": refused[1]})
             name, err = CAM.capture_still()
             if not name:
                 return self._send(409 if err == "camera is off" else 500, {"error": err})
@@ -2706,8 +2858,41 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    """One thread per connection, with a ceiling: without one, any device on the network could
+    open connections until the Pi runs out of memory and the camera service is killed."""
     daemon_threads = True
     allow_reuse_address = True
+    MAX_CONNECTIONS = 48     # whole server (live views 8, telemetry 6, the rest short requests)
+    MAX_PER_CLIENT = 16      # one address; a browser with the HUD open uses about 4-8
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._conn_lock = threading.Lock()
+        self._open = {}                          # socket -> client address
+        self._per_ip = collections.Counter()
+        self._refused_logged = 0.0
+
+    def verify_request(self, request, client_address):
+        ip = client_address[0]
+        with self._conn_lock:
+            full = len(self._open) >= self.MAX_CONNECTIONS or self._per_ip[ip] >= self.MAX_PER_CLIENT
+            if not full:
+                self._open[request] = ip
+                self._per_ip[ip] += 1
+        if full and time.time() - self._refused_logged > 60:
+            self._refused_logged = time.time()
+            log.warning("connection limit reached (%d open, %d from %s): refusing", len(self._open), self._per_ip[ip], ip)
+            log_event("SEC", f"connection limit {ip}")
+        return not full
+
+    def shutdown_request(self, request):
+        with self._conn_lock:
+            ip = self._open.pop(request, None)
+            if ip is not None:
+                self._per_ip[ip] -= 1
+                if self._per_ip[ip] <= 0:
+                    del self._per_ip[ip]
+        super().shutdown_request(request)
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]
@@ -2722,7 +2907,8 @@ def main():
     for d in (REC_DIR, SNAP_DIR, THUMB_DIR):
         os.makedirs(d, exist_ok=True)
     if not CFG.get("password"):
-        log.warning("no password set in %s: only localhost can use the web UI", CONFIG_PATH)
+        log.warning("no password set in %s: the web page and all actions are locked "
+                    "(set one with: sudo picamctl passwd)", CONFIG_PATH)
 
     load_event_log()
     apply_settings(CFG, load_settings())

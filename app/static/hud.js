@@ -650,6 +650,7 @@
           const r = await api('/api/evidence/verify', { type: kind, name: f.name });
           const st = r.file.state;
           msg(f.name + ' // ' + st + (st === 'INTACT' ? ' // SHA-256 ' + r.file.sha.slice(0, 16) + '... MATCHES THE LEDGER' : '') +
+            (st === 'RESEALED' ? ' // SEALED AGAIN WITH DIFFERENT CONTENT: THE ORIGINAL WAS REPLACED' : '') +
             (r.chain.ok ? '' : ' // LEDGER CHAIN BROKEN'), st === 'INTACT' && r.chain.ok ? 'ok' : 'bad');
         } catch (e) { msg(e.message, 'bad'); }
         chk.disabled = false;

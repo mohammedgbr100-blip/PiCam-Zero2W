@@ -1818,14 +1818,23 @@ class Cam2:
         return os.path.basename(clip.path) if clip is not None else None
 
     def snapshot(self):
-        """Save a photo as snapshots/<time>_cam2.jpg. Returns the file name, or None."""
+        """Save a photo as snapshots/<time>_cam2.jpg (<time>-2_cam2.jpg ... when that name is
+        taken: a sealed photo is never overwritten). Returns the file name, or None."""
         jpg = self.jpeg(quality=92)
         if not jpg:
             return None
         os.makedirs(self.snap_dir, exist_ok=True)
-        name = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + SUFFIX + ".jpg"
-        with open(os.path.join(self.snap_dir, name), "wb") as f:
-            f.write(jpg)
+        base = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        for n in range(1, 100):
+            name = base + ("-%d" % n if n > 1 else "") + SUFFIX + ".jpg"
+            try:
+                with open(os.path.join(self.snap_dir, name), "xb") as f:
+                    f.write(jpg)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise OSError("no free file name")
         try:
             size = Image.open(io.BytesIO(jpg)).size
         except Exception:

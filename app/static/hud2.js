@@ -441,7 +441,10 @@
       el.dataset.hold = '1'; setTimeout(() => { delete el.dataset.hold; }, 20000);
       el.innerHTML = c.ok
         ? '<span class="ok u">CHAIN INTACT</span> // ' + c.records + ' ENTRIES' + (c.first ? ' // ' + stamp(c.first) + ' → ' + stamp(c.last) : '') + '<br>HEAD ' + esc(c.head)
-        : '<span class="bad u">CHAIN BROKEN</span> AT LEDGER LINE ' + c.broken.line + ' // ' + c.records + ' ENTRIES BEFORE IT ARE INTACT';
+        : '<span class="bad u">CHAIN BROKEN</span>' +
+          (c.breaks && c.breaks.length ? ' AT LEDGER LINE' + (c.breaks.length > 1 ? 'S ' : ' ') + c.breaks.map((b) => esc(b.line)).join(', ') : '') +
+          (c.problems && c.problems.length ? ' // ' + c.problems.map((p) => esc(p).toUpperCase()).join(' // ') : '') +
+          ' // ' + esc(c.records) + ' ENTRIES READ';
     } catch (e) { flash(el, e.message, false); }
     b.disabled = false;
   };

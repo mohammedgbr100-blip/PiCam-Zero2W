@@ -35,7 +35,7 @@ start
 echo "auth and scopes"
 expect "local status without login"            200 "$(code GET /api/status)"
 has    "old settings file migrated (rot 180)"  '"display_rotation": 180'
-has    "version 2.1 reported"                  '"version": "2.1"'
+has    "version 2.2 reported"                  '"version": "2.2"'
 has    "old settings file gets the standard preview" '"preview": "standard"'
 expect "page needs login"                      401 "$(code GET /)"
 expect "snapshot needs login"                  401 "$(code GET /snapshot.jpg)"
@@ -172,6 +172,57 @@ for i in 1 2 3 4 5 6 7 8; do code GET /api/recordings -u "admin:wrong$i" > /dev/
 expect "locked out after 8 bad passwords"      429 "$(code GET /api/recordings "${B[@]}")"
 expect "token unaffected by the lockout"       200 "$(code GET /api/status -H "Authorization: Bearer $TOK")"
 expect "local status unaffected"               200 "$(code GET /api/status)"
+
+echo "connection limits (no login needed to try them)"
+python3 - <<'EOF' && echo "  ok   17th idle connection from one address is refused" || { echo "  FAIL connection cap"; FAIL=1; }
+import socket, sys, time
+conns = []
+for i in range(16):                      # idle connections that never send a request
+    s = socket.create_connection(("127.0.0.1", 9100), timeout=5); conns.append(s)
+time.sleep(0.5)
+extra = socket.create_connection(("127.0.0.1", 9100), timeout=5)
+extra.settimeout(3)
+try:
+    extra.sendall(b"GET /api/status HTTP/1.1\r\nHost: x\r\n\r\n")
+    refused = extra.recv(100) == b""      # closed without an answer
+except OSError:
+    refused = True
+for s in conns:
+    s.close()
+sys.exit(0 if refused else 1)
+EOF
+sleep 1
+expect "server answers again once they close"  200 "$(code GET /api/status)"
+python3 - <<'EOF' && echo "  ok   a request head trickling in is cut off after the deadline" || { echo "  FAIL head deadline"; FAIL=1; }
+import socket, sys, time
+s = socket.create_connection(("127.0.0.1", 9100), timeout=5)
+s.sendall(b"GET /api/status HTTP/1.1\r\n")
+t0 = time.time(); closed = False
+while time.time() - t0 < 25:
+    try:
+        s.sendall(b"X-Slow: 1\r\n")       # one header line every 2 s, never finishing
+        s.settimeout(2)
+        if s.recv(100) == b"":
+            closed = True; break
+    except socket.timeout:
+        continue
+    except OSError:
+        closed = True; break
+sys.exit(0 if closed and time.time() - t0 < 22 else 1)
+EOF
+expect "oversized header refused before login" 431 "$(code GET /api/status -H "X-Big: $(head -c 9000 /dev/zero | tr '\0' a)")"
+
+echo "a config without localhost_read (pre-2.0 installs): local programs get metadata only"
+stop
+python3 -c "import json;p='$ST/config.json';c=json.load(open(p));c.pop('localhost_read',None);json.dump(c,open(p,'w'))"
+start
+expect "local status still open"               200 "$(code GET /api/status)"
+expect "local page needs login"                401 "$(code GET /)"
+expect "local stream needs login"              401 "$(code GET /stream.mjpg)"
+expect "local file list needs login"           401 "$(code GET /api/recordings)"
+expect "local POST needs login"                401 "$(code POST /api/mode -H "$J" -d '{"mode":"continuous"}')"
+expect "local delete needs login"              401 "$(code POST /api/delete -H "$J" -d '{"type":"recordings","name":"x.mp4"}')"
+expect "local telegram link needs login"       401 "$(code POST /api/telegram/link -H "$J" -d '{"token":"1:x"}')"
 
 echo "server log"
 grep -E "Traceback|Error|ERROR" "$ST/log.txt" | head -10
