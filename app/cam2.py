@@ -1,7 +1,9 @@
 r"""CAM-02: a second camera, either a USB webcam (UVC) or a network camera with RTSP (Tapo ...).
 
-Both kinds end up as MJPEG frames in LiveFrames: the live view (/stream2.mjpg), photos and
-motion detection work the same way. Recording differs.
+A USB webcam's MJPEG frames go to LiveFrames all the time; a network camera makes MJPEG only
+while someone watches it in an MJPEG quality (or motion is set to "pixels"), see below.
+The live view (/stream2.mjpg), photos and motion detection read LiveFrames the same way.
+Recording differs.
 
 USB webcam ("source": "usb"). Read with v4l2-ctl and 4 capture buffers (see capture_cmds for
 why not ffmpeg). Webcams compress to MJPEG themselves, so the live view is a stream copy.
@@ -12,21 +14,29 @@ Clips are encoded from those frames:
                                                    \-> motion thread (5 Hz, JPEG decoded at 1/8 size)
   recording: frames --FramePacer (constant fps)--> ffmpeg (MJPEG in, H.264 out) --> <name>.ts
 
-Network camera ("source": "rtsp"). The camera sends H.264 twice: a small stream (live view
-and motion, made into MJPEG here) and a full one (recordings, copied as it is: no decoding,
-no encoding, almost no CPU). The full stream runs through TsRing, which keeps the last
-pre_seconds from a keyframe on, so a motion clip starts before the motion:
+Network camera ("source": "rtsp"). The camera sends H.264 twice: a full stream (recordings,
+copied as it is: no decoding, no encoding, almost no CPU) and a small one. Each runs through
+a TsFeed (one RTSP connection however many use it); the full one is always on and is the
+heartbeat, the small one only while it is used. TsRing keeps the last pre_seconds from a
+keyframe on, so a motion clip starts before the motion. Motion and person events come from
+the camera itself over ONVIF (cam2net.EventWatcher) unless motion is set to "pixels":
 
-  ffmpeg rtsp .../stream2 -> MJPEG --> JpegSplitter --> LiveFrames (as above)
-  ffmpeg rtsp .../stream1 -c copy -> MPEG-TS --> TsRing (pre-roll) --> TsClip --> <name>.ts
+  ffmpeg rtsp .../stream1 -c copy -> MPEG-TS -> TsFeed "record" -> TsRing (pre-roll) -> TsClip -> <name>.ts
+                                                            \-> Pipe: fragmented MP4 -> /stream2.mp4?s=record
+                                                            \-> keyframe JPEG for photos and Telegram
+  ffmpeg rtsp .../stream2 -c copy -> MPEG-TS -> TsFeed "live" -> Pipe: fragmented MP4 -> /stream2.mp4?s=live
+                     (only while used)                      \-> Pipe: MJPEG -> JpegSplitter -> LiveFrames
+  ONVIF (port 2020): PullPoint events IsMotion / IsPeople -> clips and alerts; PTZ -> /api/cam2/ptz
 
 Either way the finished clip is a stream copy .ts -> .mp4, then on_clip_ready (seal,
 Telegram). MPEG-TS first because it plays up to its last frame after a power cut and needs
 no codec header up front. A .ts left by a crash is finished on the next start (recover).
 The archive only lists .mp4, so a clip shows up there once it is finished.
 
-CAM-02 follows the main camera: the same on/off switch (Camera.want_on), recording mode,
-pre/post seconds, segment length and motion thresholds. Files are named
+By default CAM-02 follows the main camera: the same on/off switch (Camera.want_on) and
+recording mode; its own settings (SETTINGS, saved in <data_dir>/cam2.json from the page) can
+give it its own power and mode, live quality, rotation, mirror and motion source. Pre/post
+seconds, segment length and motion thresholds come from the main config. Files are named
 <time>_motion_cam2.mp4, <time>_cont_cam2.mp4 and <time>_cam2.jpg.
 
 The camera's password stays out of process lists and logs: ffmpeg gets the RTSP address from

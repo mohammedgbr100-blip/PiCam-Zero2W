@@ -34,9 +34,38 @@ index.html  ->  static/hud.js   (core: status, stream, archive, settings, motion
 
 `hud.js` exposes `window.HUD` with shared helpers and a `HOOKS` object (`layout`, `tel`, `log`,
 `status`, `frame`, `tab`, `lists`). `hud2.js` registers its functions on those hooks instead of
-editing `hud.js`. New panels should do the same (`cam2.js` does, for the USB webcam panel).
+editing `hud.js`. New panels should do the same (`cam2.js` does, for the CAM-02 panel and the
+CAM-01 MAIN / CAM-02 MAIN / SWAP views, through `HOOKS.view` and `HOOKS.main`).
 
-## CAM-02: a USB webcam (`usbcam.py`)
+## CAM-02: a second camera (`cam2.py`, `cam2net.py`)
+
+CAM-02 is a network camera over RTSP (the tested one: Tapo C212) or a USB webcam. Picamera2 is
+not used for it. The main camera never opens a USB camera: `csi_camera_num()` picks the first
+camera whose ID has no `/usb`, once per process (asking libcamera again before each start made
+CAM OFF/ON fail with "Failed to register camera").
+
+Network camera. Everything that runs all the time is cheap: the full stream is copied, not
+decoded, and motion comes from the camera itself.
+
+```
+ stream1 (H.264, full size) --ffmpeg -c copy--> MPEG-TS --> TsFeed "record" --> TsRing (pre-roll from a keyframe)
+                                                                  |--> TsClip --> recordings/<name>.ts
+                                                                  |--> Pipe (ffmpeg, fragmented MP4) --> /stream2.mp4?s=record
+                                                                  \--> one keyframe to JPEG --> photos, Telegram
+ stream2 (H.264, 640x360), only while used --> TsFeed "live" --> Pipe (fragmented MP4) --> /stream2.mp4?s=live
+                                                                  \--> Pipe (ffmpeg, MJPEG) --> LiveFrames --> /stream2.mjpg
+ ONVIF (2020): EventWatcher, PullPoint IsMotion / IsPeople --> motion clips, alerts;  PTZ --> /api/cam2/ptz
+```
+
+A `TsFeed` is one RTSP connection however many use it (a Tapo allows only 3 local viewers, its
+app included); every subscriber gets the chunks from the newest keyframe on, and one that falls
+behind is cut off instead of holding the others up. The live view's quality (`live` in
+`cam2.json`) chooses H.264 passed through to the browser's MediaSource (HIGH, MAX: about 3 % CPU)
+or MJPEG made here (LOW, BALANCED: 15 to 30 %), and the MJPEG maker stops 15 s after its last
+viewer. The camera's password reaches ffmpeg in a 0600 file (concat demuxer), never on the
+command line, and is removed from error texts (`redact`).
+
+USB webcam:
 
 ```
  USB webcam --v4l2-ctl, 4 buffers--> MJPEG frames --> LiveFrames --> /stream2.mjpg, /snapshot2.jpg
@@ -45,19 +74,19 @@ editing `hud.js`. New panels should do the same (`cam2.js` does, for the USB web
                                    FramePacer (constant fps)
                                               |
                          ffmpeg MJPEG -> H.264 (h264_v4l2m2m, else libx264) -> recordings/<name>.ts
-                                              |
-                         finished: stream copy to .mp4, then on_clip_ready (seal, Telegram)
 ```
 
-Picamera2 is not used for the webcam. `v4l2-ctl` reads it with 4 buffers (ffmpeg's V4L2 input
-asks for up to 256 and ran the Pi Zero out of memory, see [CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w)),
-and because webcams send MJPEG the live view costs almost no CPU. The main camera never opens
-a USB camera (`Camera._boot` skips IDs with `/usb`). CAM-02 runs while `Camera.want_on` is true (the same CAM ON/OFF and
-automation), records by the same `Camera.mode`, and its files go into the same folders with a
-`_cam2` suffix, so archive, tape, retention, evidence and Telegram need no second code path.
-A clip is written as MPEG-TS (playable after a power cut, needs no codec header up front) and
-becomes an MP4 when it closes; `.ts` files left by a crash are finished at the next start.
-Zones, tripwires, intel, zoom and imaging are CSI-camera only.
+`v4l2-ctl` reads it with 4 buffers (ffmpeg's V4L2 input asks for up to 256 and ran the Pi Zero
+out of memory, see [CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w)).
+
+Both kinds: by default CAM-02 runs while `Camera.want_on` is true (the same CAM ON/OFF and
+automation) and records by the same `Camera.mode`; its own settings in `cam2.json` can give it
+its own power and mode. Its files go into the same folders with a `_cam2` suffix, so archive,
+tape, retention, evidence and Telegram need no second code path. A clip is written as MPEG-TS
+(playable after a power cut, needs no codec header up front) and becomes an MP4 by stream copy
+when it closes, then `on_clip_ready` seals it and sends it; `.ts` files left by a crash are
+finished at the next start (`Cam2.recover`). Zones, tripwires, intel, zoom and imaging are
+CSI-camera only.
 
 ## Files in app/
 
@@ -71,10 +100,12 @@ Zones, tripwires, intel, zoom and imaging are CSI-camera only.
 | `tg.py` | Telegram Bot API calls, background send queue with retry | network |
 | `automation.py` | schedule window and phone presence (raw ARP); calls `arm` / `disarm` on change | network (ARP) |
 | `timelapse.py` | saves one frame every N seconds, builds the video after midnight | ffmpeg |
-| `usbcam.py` | CAM-02: finds a UVC webcam, captures it with ffmpeg, motion, its clips and photos | ffmpeg, calls back into `picam.py` (`log_event`, `on_clip_ready`, motion alert) |
+| `cam2.py` | CAM-02: network camera or USB webcam; capture, live views, motion, its clips and photos, its own settings | ffmpeg, `v4l2-ctl`, calls back into `picam.py` (`log_event`, `on_clip_ready`, motion and person alerts) |
+| `cam2net.py` | CAM-02 network parts: ONVIF (events, PTZ, profiles), H.264 SPS reading, the ffmpeg commands for MP4, MJPEG and photos | the camera over HTTP; pure functions otherwise |
+| `storage.py` | storage policy: which camera files to delete (age, `max_gb`, `min_free_gb`), oldest first | pure functions |
 
-`optics.py`, `intel.py`, `evidence.py`, `tg.py` and `usbcam.py` do not import Picamera2, so they
-can be tested without a camera (see `tests/`).
+`optics.py`, `intel.py`, `evidence.py`, `tg.py`, `storage.py`, `cam2.py` and `cam2net.py` do not
+import Picamera2, so they can be tested without a camera (see `tests/`).
 
 ## Threads
 
@@ -83,12 +114,16 @@ can be tested without a camera (see `tests/`).
 | HTTP workers | `ThreadingHTTPServer` | one per request; streams and SSE keep theirs open |
 | `motion` | `Camera._motion_loop` | reads lores frames, motion level, starts/stops motion clips, rotates continuous segments, feeds `intel` |
 | `finalize` | `Camera._finalize_loop` | after a clip closes: ffmpeg remux to add the rotation flag, thumbnail, seal, Telegram upload |
-| `retention` | `retention_loop` | every 10 minutes: delete clips past age/size/free-space limits (locked ones stay) |
+| `retention` | `retention_loop` | every 10 minutes: photos over `max_snapshot_gb`, then all camera files past the age, `max_gb` or free-space limits, oldest first (`storage.plan`; locked ones and the files being written stay) |
 | `housekeeping` | `housekeeping_loop` | every 5 seconds: thermal governor, watchdog, deferred settings save, health checks, daily report |
 | Telegram | `tg.Telegram` | sends queued alerts one by one |
 | automation, timelapse | their modules | schedule/presence checks, frame capture |
-| `usbcam-sup`, `usbcam`, `usbcam-motion`, `usbcam-fin` | `UsbCamera` | start/watch/restart the webcam's ffmpeg, read its frames, motion and clip state, MP4 + seal of finished clips |
-| `usbcam-rec` | `usbcam.Clip` | one per open CAM-02 clip: feeds frames to its ffmpeg |
+| `cam2-sup`, `cam2-motion`, `cam2-fin` | `cam2.Cam2` | start/watch/restart the capture, motion and clip state (5 Hz), MP4 + seal of finished clips |
+| `cam2`, `cam2-err` | `cam2.Cam2`, `cam2.Capture` | USB webcam: read its frames, and the capture's error output |
+| `cam2-recording stream`, `cam2-live stream`, `cam2-pipe` | `cam2.TsFeed`, `cam2.Pipe` | network camera: read one RTSP stream; feed one viewer's or the MJPEG maker's ffmpeg |
+| `cam2-mjpeg`, `cam2-probe` | `cam2.Cam2` | MJPEG frames from the small stream (only while watched), read the recording size once |
+| `cam2-onvif` | `cam2net.EventWatcher` | network camera: ONVIF motion and person events |
+| `cam2-rec` | `cam2.Clip` | USB webcam: one per open clip, feeds frames to its ffmpeg |
 
 Only the `motion` thread calls Picamera2's capture functions. When something needs a
 full-size frame of the recording stream (SNAP, `/snapshot.jpg`, Telegram photo), it calls
@@ -107,11 +142,13 @@ pipeline (settings change, 5 MP still, self-heal) sets `Camera.busy` to `RECONF`
    rotation, mirror and bitrate (`apply_settings`).
 2. Remove leftovers of an interrupted remux and empty clips from a power cut.
 3. `recover_pending()`: clips that were recording when the service died get their rotation
-   and seal now.
+   and seal now; `CAM2.recover()` finishes CAM-02 `.ts` clips left the same way.
 4. Start the camera if `boot_camera` is `"on"` or it was on before.
-5. Start the background threads and the HTTP server.
+5. Start the background threads, CAM-02 (`CAM2.begin()`: it starts by itself when its power
+   setting and the main camera say so) and the HTTP server.
 
-On SIGTERM the server stops, the current clip is closed and finalised, and intel state is saved.
+On SIGTERM CAM-02 stops first (so the end of its capture is not taken for a fault), then the
+server stops, the current clip is closed and finalised, and intel state is saved.
 
 ## Orientation (important)
 
@@ -130,8 +167,8 @@ The OV5647 gives wrong colours when it is flipped vertically in some modes
 
 | Path | Written by | Content |
 |---|---|---|
-| `recordings/*.mp4` | Camera | clips, named `YYYY-MM-DD_HH-MM-SS_<kind>.mp4` |
-| `snapshots/*.jpg` | Camera | photos; `_5mp.jpg` = full-resolution still |
+| `recordings/*.mp4` | Camera, CAM-02 | clips, named `YYYY-MM-DD_HH-MM-SS_<kind>.mp4` (`_<kind>_cam2.mp4` for CAM-02; a `.ts` while it records) |
+| `snapshots/*.jpg` | Camera, CAM-02 | photos; `_5mp.jpg` = full-resolution still, `_cam2.jpg` = CAM-02 |
 | `thumbs/` | Camera | small previews for the archive and event search |
 | `timelapse/`, `timelapse_frames/` | timelapse.py | daily videos and the frames for today |
 | `state.json` | picam.py | camera on/off and recording mode, restored on start |
@@ -142,6 +179,7 @@ The OV5647 gives wrong colours when it is flipped vertically in some modes
 | `evidence.log`, `evidence_locks.json` | evidence.py | hash chain and locked files |
 | `pending.json` | Camera | clips not finalised yet (crash recovery) |
 | `report_state.json` | picam.py | when the last daily report was sent |
+| `cam2.json` | picam.py (CAM-02) | CAM-02's own settings from the page: live quality, rotation, mirror, mode, power, motion source |
 
 State files are written to a temporary file first and then renamed, so a power cut leaves
 either the old or the new version. `evidence.log` is only ever appended to.
@@ -157,3 +195,5 @@ either the old or the new version. `evidence.log` is only ever appended to.
 | add a detector | `Intel.feed()` in `intel.py`, report through `self.emit(kind, msg, alert)` |
 | change Telegram texts | `intel_emit`, `on_motion_event`, `report_text` and the link/test routes in `picam.py` (texts are Arabic) |
 | add a page panel | markup in `index.html`, code in `hud2.js` registered on `HUD.HOOKS`, styles at the end of `hud.css` |
+| change CAM-02 (network camera, webcam) | `cam2.py` (`LIVE` qualities, `SETTINGS`, `DEFAULTS`), `cam2net.py` (ONVIF, ffmpeg commands), page code in `static/cam2.js`; check on the Pi with `tests/live_cam2.py` |
+| change what is deleted when the card fills | `plan()` in `storage.py` (tested in `tests/test_units.py`), called by `retention_pass()` in `picam.py` |

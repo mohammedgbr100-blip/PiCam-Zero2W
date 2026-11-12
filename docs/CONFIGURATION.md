@@ -59,28 +59,59 @@ Locked evidence files are never deleted by retention.
 | `timestamp_live` | `false` | also burn it into the live stream (the page already shows a clock; snapshots get a stamp anyway) |
 | `boot_camera` | `"last"` | `"last"`: restore on/off from before. `"on"`: always start the camera with the service |
 
-### USB webcam (CAM-02)
+### Second camera (CAM-02)
 
-`usb_camera` is an object with any of the keys below, or `false` to switch CAM-02 off. Example:
-`sudo picamctl config usb_camera '{"width": 640, "height": 480}'`.
-CAM-02 uses the main camera's on/off switch and recording mode, and the `pre_seconds`,
-`post_seconds`, `segment_minutes`, `motion_*` and `timestamp` keys above. See
-[app/usbcam.py](../app/usbcam.py).
+`cam2` is an object with any of the keys below, or `false` to switch CAM-02 off (the older name
+`usb_camera` is still read when `cam2` is missing). A network camera is set up with
+`sudo picamctl camera2` (asks for the address, the camera account and a name; the password is
+typed without echo and stored only in this file, which root and the service can read).
+`"enabled": false` inside `cam2` switches it off and keeps the login; for a pause from the
+page use CAM-02's own power switch instead.
+
+By default CAM-02 follows the main camera's on/off switch and recording mode; the page can
+give it its own (see [`cam2.json`](#cam2json-from-the-web-page) below). It uses the
+`pre_seconds`, `post_seconds`, `segment_minutes`, `motion_*` and `timestamp` keys above.
+Code: [app/cam2.py](../app/cam2.py), network parts in [app/cam2net.py](../app/cam2net.py).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | use a USB webcam whenever one is plugged in (nothing happens without one) |
+| `enabled` | `true` | use the camera whenever there is one |
+| `source` | `"auto"` | `"rtsp"` (network camera), `"usb"` (webcam), or auto: `rtsp` when `host` is set |
+| `name` | `""` | shown on the page; default the webcam's own name or `RTSP <host>` |
+| `record` | `true` | `false`: live view and photos only |
+| `motion` | `true` | detect motion on CAM-02 at all (starts its clips in MOTION mode, sends its alerts); which detector is a page setting |
+| `live_fps` | `5` | frames a second the small CAM-02 panel fetches when it shows single pictures |
+
+Network camera (RTSP):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `host` | `""` | the camera's address; give it a fixed one in the router (DHCP reservation) |
+| `port` | `554` | RTSP port |
+| `user`, `password` | `""` | the camera account (Tapo app: Advanced Settings > Camera Account), not the cloud login |
+| `record_stream` | `"stream1"` | full stream: recordings (copied as it is) and the MAX live view (Tapo C212: 2304x1296 @15) |
+| `live_stream` | `"stream2"` | small stream: HIGH, BALANCED and LOW live views, pixel motion (Tapo: 640x360 @15) |
+| `onvif_port` | `2020` | ONVIF for motion and person events and pan/tilt (Tapo: 2020) |
+| `fps` | `5` | frame rate of MJPEG made here from the small stream (BALANCED); recordings keep the camera's own rate |
+
+A Tapo allows 3 local viewers at once, its own app included, so PiCam keeps one connection per
+stream however many use it and allows at most 3 H.264 viewers on the page. Measured load on a
+Pi Zero 2 W: [CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-network-camera-tapo-c212-on-the-pi-zero-2-w).
+
+USB webcam:
+
+| Key | Default | Meaning |
+|---|---|---|
 | `device` | `"auto"` | the first UVC camera found, or a path such as `/dev/video1` or `/dev/v4l/by-id/usb-...-video-index0` |
 | `width`, `height` | `640`, `480` | size asked from the webcam; if it does not offer it, the largest size that fits. On a Pi Zero 2 W keep 640x480: see [CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w) |
 | `fps` | `10` | frame rate of the live view and the clips (1-30) |
 | `format` | `"auto"` | `"mjpeg"` (passed through, almost no CPU), `"yuyv"` (raw, compressed on the Pi, kept at 640x480 or less), or auto: MJPEG when offered |
 | `encoder` | `"auto"` | `"h264_v4l2m2m"` (hardware), `"libx264"` (CPU), or auto: hardware, and CPU if a clip fails to start |
 | `bitrate` | `1500000` | H.264 bitrate of the clips |
-| `record` | `true` | `false`: live view and photos only |
-| `motion` | `true` | own motion detection (starts its clips in MOTION mode, sends its own Telegram photo) |
-| `live_fps` | `5` | frames a second the small CAM-02 panel on the page fetches (one picture at a time, so it holds no connection open); MAX and SRC show the full stream |
 
-CAM-02 needs `v4l-utils` (`sudo apt install v4l-utils`): the webcam is read with `v4l2-ctl`.
+A webcam needs `v4l-utils` (`sudo apt install v4l-utils`): it is read with `v4l2-ctl`. On the
+Pi Zero 2 W the webcam reset the Pi during tests (it draws its power from the Pi's USB port):
+use a powered USB hub, or a network camera.
 
 Measured with a Logitech C922: MJPEG frames are about 66 KB at 640x480 and 178 KB at 1280x720,
 so the panel at 5 fps needs about 2.6 Mbps of Wi-Fi at 640x480 (7 Mbps at 1280x720) and the
@@ -125,6 +156,33 @@ These came from 1.x and are still read, but the web page settings win:
 | `imaging` | see `IMAGING_DEFAULTS` and `IMAGING_RANGES` in [app/optics.py](../app/optics.py) |
 
 A broken or outdated file is repaired on start: what can be kept is kept, the rest goes back to defaults.
+
+## cam2.json (from the web page)
+
+CAM-02's own settings, from the CAM-02 panel (`POST /api/cam2/settings`), independent of CAM-01's:
+
+```json
+{"live": "MAX", "rotation": 0, "mirror": false, "mode": "follow", "power": "follow", "motion": "camera"}
+```
+
+| Key | Values |
+|---|---|
+| `live` | live view of a network camera, see below |
+| `rotation` | 0, 90, 180, 270 (clockwise): shown by the page, tagged on clips, applied to photos |
+| `mirror` | `true` / `false` |
+| `mode` | recording mode: `follow` (CAM-01's), or `off`, `motion`, `continuous` |
+| `power` | `follow` (CAM-01's switch), or `on`, `off` |
+| `motion` | network camera: `camera` (its own motion and person detection over ONVIF, almost no CPU) or `pixels` (picture difference here, needs MJPEG all the time). A webcam always uses `pixels` |
+
+| `live` | What the browser gets | CPU on a Pi Zero 2 W |
+|---|---|---|
+| `LOW` | MJPEG 640x360 @2 | about 15 % |
+| `BALANCED` | MJPEG 640x360 @5 | about 30 % |
+| `HIGH` | the camera's own H.264 640x360 @15 | about 3 % |
+| `MAX` | the camera's own H.264 2304x1296 @15 (the recording stream) | about 3 % |
+
+H.264 needs MediaSource in the browser (ManagedMediaSource on iPhone); without it the page
+falls back to MJPEG. MJPEG is made only while someone watches it, and stops 15 s after.
 
 ## features.json (from the web page)
 

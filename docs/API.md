@@ -56,9 +56,9 @@ Then `sudo systemctl restart picam`.
 | `GET /static/<file>` | login | CSS, JS, fonts (cached for a year; the page adds `?v=` on change) |
 | `GET /stream.mjpg` | login | live MJPEG stream (max 8 viewers, both cameras together) |
 | `GET /snapshot.jpg` | login | current frame of the recording stream (full video size, timestamp, upright); `?src=preview` for the small preview frame; 503 when the camera is off |
-| `GET /stream2.mjpg` | login | CAM-02 live MJPEG (a webcam's own frames; a network camera makes them only while this or `/snapshot2.jpg?src=live` is asked for); 503 when it is off |
+| `GET /stream2.mjpg` | login | CAM-02 live MJPEG (a webcam's own frames; a network camera makes them from its small stream only while this or `/snapshot2.jpg?src=live` is asked for, and stops 15 s after); 503 when it is off |
 | `GET /stream2.mp4?s=record\|live` | login | CAM-02 network camera: its own H.264 passed through as fragmented MP4 for MediaSource (`record` = full stream, shared with the recording; `live` = small stream). Max 3 at once; 503 `{error}` when off or full |
-| `GET /snapshot2.jpg` | login | CAM-02's current frame with timestamp; `?src=live` for the frame exactly as the webcam sent it (no re-encoding, what the page's panel polls); 503 when it is off |
+| `GET /snapshot2.jpg` | login | CAM-02's current picture, upright (a network camera: full size from the recording stream with the camera's own time; a webcam: time burned in); `?src=live` for the live frame as it is (no re-encoding, what the page's panel polls); 503 when it is off |
 | `GET /files/<recordings\|snapshots\|timelapse\|thumbs>/<name>` | login | the file; add `?dl=1` to download. Supports `Range` |
 | `HEAD` on the stream or telemetry | as GET | 200 with no body (never starts a stream) |
 
@@ -66,8 +66,8 @@ Then `sudo systemctl restart picam`.
 
 | Path | Auth | Answer |
 |---|---|---|
-| `/api/status` | token read, local | camera state, recording, disk, CPU temperature, Wi-Fi, fps, version, preset, rotation, zoom, power flags. Keys up to `time` are the stable contract; keys after it were added in 2.0. `cam2` (added after 2.1): the USB webcam, `{enabled, on, seen, device, name, format, size, fps_set, fps, live_fps, record, recording, recording_file, recording_seconds, motion, motion_level, last_motion, encoder, timestamp, bitrate_mbps, error, rec_error}` |
-| `/api/telemetry` | token read, local | Server-Sent Events, 4 per second: `t, on, mode, rec, rec_ms, rec_kind, lvl, trig, moving, event, event_s, bbox, cell, fps` (stable), then `busy, sen, zoom, gov, tamper, lit, tw, cam2` (`cam2`: `{on, rec, rec_ms, rec_kind, lvl, moving, event, fps}`). Also `event: log` messages for the event log. Max 6 clients |
+| `/api/status` | token read, local | camera state, recording, disk, CPU temperature, Wi-Fi, fps, version, preset, rotation, zoom, power flags. Keys up to `time` are the stable contract; keys after it were added in 2.0. `cam2` (added in 2.2): the second camera, `{enabled, source, on, seen, device, name, format, size, fps_set, fps, live_fps, record, recording, recording_file, recording_seconds, motion, motion_level, last_motion, encoder, timestamp, bitrate_mbps, error, rec_error}`; for a network camera also `settings, power_on, mode, live_modes, rec_size, codec, kbps, live_kbps, mjpeg_on, viewers, max_viewers, events, person, camera_motion, ptz, link_age_s` |
+| `/api/telemetry` | token read, local | Server-Sent Events, 4 per second: `t, on, mode, rec, rec_ms, rec_kind, lvl, trig, moving, event, event_s, bbox, cell, fps` (stable), then `busy, sen, zoom, gov, tamper, lit, tw, cam2` (`cam2`: `{on, rec, rec_ms, rec_kind, lvl, moving, event, fps, person, kbps, link}`). Also `event: log` messages for the event log. Max 6 clients |
 | `/api/events` | token read, local | last 50 event-log lines `{seq, t, kind, msg}` |
 | `/api/settings` | token read, local | `{current: {...}, options: {...}}` picture settings and allowed values |
 | `/api/capabilities` | local | presets with real fps limits, imaging ranges and profiles, zoom limits, still size |

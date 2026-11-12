@@ -21,8 +21,13 @@ Raspberry Pi OS 13 (trixie), Picamera2 0.3.
 - Imaging panel: manual or auto exposure, slow shutter for low light (up to 3 s),
   white balance, 50/60 Hz anti-flicker, tone, profiles (DAY, STARLIGHT, ACTION, INDOOR)
 - Sensor zoom up to 6x with click-to-aim, live sensor readback (shutter, gain, lux, colour temperature)
-- Optional second camera: plug in a USB webcam and it appears as CAM-02 with its own live view,
-  motion clips and photos in the same archive ([CONFIGURATION.md](docs/CONFIGURATION.md#usb-webcam-cam-02))
+- Optional second camera CAM-02: a network camera over RTSP (tested: Tapo C212, set up with
+  `sudo picamctl camera2`) or a USB webcam. Its recording stream is copied without re-encoding,
+  motion and person detection come from the camera, the live view is its own H.264 in the
+  browser, pan/tilt from the page; clips and photos go into the same archive and evidence
+  ledger. CAM-01 MAIN / CAM-02 MAIN / SWAP views, own settings and power switch per camera
+  ([CONFIGURATION.md](docs/CONFIGURATION.md#second-camera-cam-02))
+- Storage as a loop like a video recorder: all camera files stay under `max_gb`, oldest first
 
 **Detection**
 - Motion detection with editable zones (16x12 grid drawn on the picture)
@@ -72,7 +77,7 @@ Install the packages (`python3-picamera2` also brings PyAV, libcamera, numpy and
 sudo apt install python3-picamera2 python3-piexif ffmpeg curl
 ```
 
-Only for a USB webcam as second camera (CAM-02):
+Only for a USB webcam as second camera (a network camera needs nothing more):
 
 ```bash
 sudo apt install v4l-utils

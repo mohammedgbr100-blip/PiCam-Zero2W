@@ -25,13 +25,17 @@ journalctl -u picam -n 100 --no-pager
 | Telegram alerts arrive late | network was down | normal: they are queued (texts/photos 30 min, clips 6 h) |
 | Old clips show `UNSEALED` | made before 2.0 | nothing to do; sealing starts with 2.0 |
 | Evidence check shows `RESEALED` | a file was sealed a second time with different content (the original was replaced) | treat the earlier copy as lost; the ledger keeps both hashes |
-| No CAM-02 panel on the page | no USB webcam found, or the main camera is off (CAM-02 follows its switch) | `ls -l /dev/v4l/by-id/` should list the webcam; `status.cam2.error` says why |
+| No CAM-02 panel on the page | `cam2` missing or `"enabled": false`, no webcam found, or CAM-02 is off (its own power switch, or CAM-01 off while its power is `follow`) | `status.cam2.error` says why; a network camera is set up with `sudo picamctl camera2` |
+| CAM-02 error `401 Unauthorized` | wrong camera account (the Tapo cloud login is a different one) | Tapo app: Advanced Settings > Camera Account, then `sudo picamctl camera2` again |
+| CAM-02 `no frames from the camera`, or it keeps going offline | the camera is offline or got a new address, or its local viewers are used up (a Tapo allows 3, its app included) | give it a fixed address in the router; close live views in the Tapo app; `journalctl -u picam -g cam2` |
+| `/stream2.mp4` answers 503 `too many H.264 viewers (3)` | 3 pages already watch CAM-02 in HIGH or MAX | close one, or use BALANCED (MJPEG) |
+| CAM-02 live view stays black in an old browser | no MediaSource for H.264 | the page falls back to MJPEG; or pick BALANCED in CAM-02's settings |
+| `THERMAL` in the event log once CAM-02 runs | MJPEG made on the Pi (LOW / BALANCED, or motion `pixels`) costs 15 to 30 % of a core; a 1280x720 webcam about one core | network camera: HIGH or MAX (H.264 passed through, about 3 %) and motion `camera`; webcam: 640x480 ([CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-network-camera-tapo-c212-on-the-pi-zero-2-w)) |
 | CAM-02 `FAULT: ... Device or resource busy` | another program streams from the webcam | stop it; PiCam retries by itself |
 | CAM-02 `v4l2-ctl is missing` | `v4l-utils` not installed | `sudo apt install v4l-utils` |
-| CAM-02 picture freezes or the Pi resets when it starts | the webcam draws too much from the Pi's USB port, or the size is too big for the Pi | use a powered USB hub or a better 5 V supply; keep 640x480 on a Pi Zero 2 W |
-| `THERMAL` in the event log once CAM-02 records | 1280x720 webcam recording is about one CPU core on a Pi Zero 2 W | `usb_camera` back to 640x480 ([CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w)) |
-| CAM-02 live but no clips, `REC: recording does not start` | this ffmpeg cannot encode (no `h264_v4l2m2m` and no `libx264`) | `journalctl -u picam -g "usb clip"` shows ffmpeg's message |
-| A `..._cam2.ts` file stays in `recordings/` | its MP4 conversion failed (logged as `usb clip`) | play it with VLC or mpv; PiCam tries again at the next start, and retention deletes it after `retention_days` |
+| CAM-02 picture freezes or the Pi resets when it starts | the webcam draws too much from the Pi's USB port, or the size is too big for the Pi | use a powered USB hub or a better 5 V supply; keep 640x480 on a Pi Zero 2 W, or use a network camera |
+| Webcam live but no clips, `REC: recording does not start` | this ffmpeg cannot encode (no `h264_v4l2m2m` and no `libx264`) | `journalctl -u picam -g "cam2 recording"` shows ffmpeg's message |
+| A `..._cam2.ts` file stays in `recordings/` | its MP4 conversion failed (logged as `cam2 clip ... MP4 conversion failed`) | play it with VLC or mpv; PiCam tries again at the next start, and retention deletes it like any other camera file |
 
 Checking the webcam by hand (stop PiCam first so it does not hold it):
 

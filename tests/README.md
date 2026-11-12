@@ -49,17 +49,29 @@ Run one case per process.
 
 Start the service again afterwards: `sudo systemctl start picam`.
 
-## USB webcam (CAM-02)
+## Second camera (CAM-02)
+
+Network camera, from `cam2` in `/etc/picam/config.json` (root reads the login there):
 
 ```bash
-python3 tests/live_usbcam.py 25 640x480
+sudo python3 tests/live_cam2.py rtsp 25
 ```
 
-Finds the webcam, lists its formats, records a 25 s clip and takes a photo into a temporary
-folder, and checks frame rate, capture memory, encoder, MP4 codec, size and length. Uses only
-the webcam, so the service can keep running, unless the installed service runs CAM-02 itself
-(then stop it first). Saves crops of the burned-in time next to the files. On a Pi Zero 2 W
-stay at 640x480: see [CAMERA-NOTES.md](../docs/CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w).
+USB webcam:
+
+```bash
+python3 tests/live_cam2.py usb 25 640x480
+```
+
+Records a 25 s continuous clip and takes a photo into a temporary folder, and checks the frame
+rate, the MP4's codec, size and length. Network camera also: the recording stream is copied (no
+encoder), the pre-roll ring sees keyframes, and the camera's password does not show in the
+process list. Webcam also: its formats, capture memory and encoder. Saves crops of the
+top-left corner (where the time is) next to the files. A network camera serves several
+clients, so that test runs next to the service (a Tapo allows 3, its app included); a webcam
+can be held by a service that runs CAM-02 itself, then stop the service first. Keep it short
+on a Pi Zero 2 W next to a recording CAM-01 and watch the temperature: see
+[CAMERA-NOTES.md](../docs/CAMERA-NOTES.md#cam-02-network-camera-tapo-c212-on-the-pi-zero-2-w).
 
 ## Live tests (change the running camera for a few minutes)
 

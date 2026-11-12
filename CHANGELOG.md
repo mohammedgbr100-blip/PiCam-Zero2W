@@ -2,9 +2,50 @@
 
 ## 2.2 (not deployed yet)
 
-Fixes for the medium findings of the independent security audit of 2.1.
+A second camera (CAM-02), storage as a loop like a video recorder, and fixes for the medium
+findings of the independent security audit of 2.1.
+
+**Added**
+- CAM-02, a second camera (`app/cam2.py`, `app/cam2net.py`, page code `app/static/cam2.js`),
+  a network camera over RTSP or a USB webcam. Config key `cam2`
+  ([CONFIGURATION.md](docs/CONFIGURATION.md#second-camera-cam-02)); the older `usb_camera`
+  key is still read.
+  - Network camera (tested with a Tapo C212, `sudo picamctl camera2` sets the address and
+    login): the full stream is recorded as it comes (stream copy, about 3 % of a core), with
+    pre-roll from a keyframe ring. The live view passes the camera's own H.264 to the browser
+    (`/stream2.mp4`, MediaSource; ManagedMediaSource on iPhone), or MJPEG made only while
+    someone watches (`/stream2.mjpg`). Motion and person detection come from the camera over
+    ONVIF; pan/tilt from the page (`/api/cam2/ptz`); photos at full size from the recording
+    stream's keyframes. The login never shows in process lists or logs (ffmpeg reads the
+    address from a 0600 file, error texts are redacted). At most 3 H.264 viewers: a Tapo
+    allows 3 local clients, its app included.
+  - USB webcam: read with `v4l2-ctl` and 4 buffers (needs `v4l-utils`; ffmpeg's own V4L2
+    input ran the Pi Zero out of memory), 640x480 by default. On the Pi Zero 2 W the webcam
+    reset the Pi during tests (USB power), so a network camera is the recommended CAM-02.
+  - Clips `<time>_motion_cam2.mp4` / `_cont_cam2.mp4` and photos `<time>_cam2.jpg` go into the
+    same archive, are sealed in the evidence ledger and sent to Telegram like CAM-01's.
+  - Its own settings from the page (`/api/cam2/settings`, saved in `<data_dir>/cam2.json`):
+    live quality LOW / BALANCED / HIGH / MAX, rotation, mirror, recording mode and power
+    (follow CAM-01, or its own), motion source (the camera's or pixel difference).
+  - `tests/live_cam2.py`: a short check with the real camera, without the service.
+- Page: CAM-01 MAIN / CAM-02 MAIN / SWAP, a power switch per camera, CAM-02 telemetry and
+  settings; controls a camera does not have (zones, zoom, imaging on CAM-02) are hidden.
+- Storage like a video recorder (`app/storage.py`): all camera files together (both cameras'
+  clips, photos, timelapse) stay under `max_gb`, the oldest go first whatever their kind;
+  `retention_days 0` means no age limit. In that loop mode reaching `max_gb` is normal and
+  sends no alert; the space alert comes only when files go early.
+- Field mode, designed and not installed: `system/picam-netmode` (the Pi as its own Wi-Fi
+  access point, with a timed undo) and [FIELD-MODE.md](docs/FIELD-MODE.md).
+
+**Fixed**
+- CAM OFF/ON and the camera self-heal failed with "Failed to register camera ov5647" in the
+  CAM-02 test build installed on 2026-11-11: it asked libcamera for the camera list before
+  every start. The Pi camera is now looked up once (`csi_camera_num()`).
 
 **Security**
+- The alert pause (`keep_recording`) also silences CAM-02's motion, person and clip alerts,
+  and the photo limits (one photo every `snapshot_min_interval`, refused below
+  `min_free_gb`, names that never overwrite a sealed photo) cover both cameras.
 - Local programs are never trusted by address alone. A config without `localhost_read` gave
   every program on the Pi (and everyone behind a proxy or tunnel on it) full access; a missing
   key now means metadata only, and install.sh writes the key into older configs.
@@ -29,25 +70,6 @@ Fixes for the medium findings of the independent security audit of 2.1.
   presence check counts as "nobody home" and the schedule still applies; new default disarm
   action `keep_recording` (alerts pause, recording continues), so a faked phone cannot stop
   the recording.
-
-## Unreleased (after 2.1)
-
-**Added**
-- CAM-02: a USB webcam as second camera (`app/usbcam.py`). Found by itself when plugged in,
-  read with `v4l2-ctl` and 4 buffers (needs `v4l-utils`; MJPEG passed through, so the live
-  view costs almost no CPU). 640x480 by default: measured on a Pi Zero 2 W, 1280x720 costs
-  about one core while recording ([CAMERA-NOTES.md](docs/CAMERA-NOTES.md#cam-02-usb-webcam-on-the-pi-zero-2-w)).
-  `tests/live_usbcam.py` checks it with the real webcam, without the service. Live panel at
-  the top of the page's right rail (MAX = full screen, SNAP, SRC), `/stream2.mjpg`,
-  `/snapshot2.jpg`, `POST /api/snapshot {"cam": 2}`, `cam2` in status and telemetry.
-  The main camera never opens a USB camera, even when the Pi camera is missing.
-  Follows the main camera's on/off switch and recording mode with its own motion detection:
-  clips `<time>_motion_cam2.mp4` / `_cont_cam2.mp4` with pre-roll and burned-in time
-  (hardware H.264, software fallback) go into the same archive, are sealed in the evidence
-  ledger and sent to Telegram like the others. Config key `usb_camera`
-  ([CONFIGURATION.md](docs/CONFIGURATION.md#usb-webcam-cam-02)).
-
-**Security**
 - `picamctl` hands the web login to curl on stdin instead of the command line, where every
   local user could read it in the process list.
 

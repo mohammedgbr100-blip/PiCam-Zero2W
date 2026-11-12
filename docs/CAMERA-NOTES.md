@@ -167,7 +167,7 @@ so about 170 MB are left for everything else. V4L2 capture buffers are kernel me
 be swapped: one buffer is a whole raw frame (`sizeimage` 1.8 MB at 1280x720, 614 KB at 640x480).
 ffmpeg's V4L2 input asks for up to 256 buffers; the first live test with it ran the Pi out of
 memory and the OOM killer killed PiCam (it restarted by itself). `v4l2-ctl --stream-mmap=4`
-adds 7 MB at 1280x720 and 2 MB at 640x480, which is why `usbcam.py` uses it.
+adds 7 MB at 1280x720 and 2 MB at 640x480, which is why `cam2.py` uses it.
 
 CPU for 50 frames (5 s of video at 10 fps), one ffmpeg, `-benchmark` user time:
 
@@ -197,7 +197,7 @@ PeopleDetector (IsPeople), sent as "Initialized" with Value before Name; PTZ pan
 8 presets). At most 3 local viewers (Tapo app and RTSP together).
 
 With CAM-01 at 1600x1200 @15 the Pi already runs at 74-76 °C (governor at 78 °C, back below 70 °C).
-Measured next to the service (`measure_cam2.py`, 30 s steps, stop at 76.5 °C):
+Measured next to the service with a short measuring script (not in the repository; 30 s steps, stop at 76.5 °C):
 
 | CAM-02 path | CPU of one core | Note |
 |---|---|---|
