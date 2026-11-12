@@ -115,7 +115,7 @@ import Picamera2, so they can be tested without a camera (see `tests/`).
 | `motion` | `Camera._motion_loop` | reads lores frames, motion level, starts/stops motion clips, rotates continuous segments, feeds `intel` |
 | `finalize` | `Camera._finalize_loop` | after a clip closes: ffmpeg remux to add the rotation flag, thumbnail, seal, Telegram upload |
 | `retention` | `retention_loop` | every 10 minutes: photos over `max_snapshot_gb`, then all camera files past the age, `max_gb` or free-space limits, oldest first (`storage.plan`; locked ones and the files being written stay) |
-| `housekeeping` | `housekeeping_loop` | every 5 seconds: thermal governor, watchdog, deferred settings save, health checks, daily report |
+| `housekeeping` | `housekeeping_loop` | every 5 seconds: thermal governor, CAM-02 heat guard (`cam2_guard`), watchdog, deferred settings save, health checks, daily report |
 | Telegram | `tg.Telegram` | sends queued alerts one by one |
 | automation, timelapse | their modules | schedule/presence checks, frame capture |
 | `cam2-sup`, `cam2-motion`, `cam2-fin` | `cam2.Cam2` | start/watch/restart the capture, motion and clip state (5 Hz), MP4 + seal of finished clips |
@@ -148,7 +148,9 @@ pipeline (settings change, 5 MP still, self-heal) sets `Camera.busy` to `RECONF`
    setting and the main camera say so) and the HTTP server.
 
 On SIGTERM CAM-02 stops first (so the end of its capture is not taken for a fault), then the
-server stops, the current clip is closed and finalised, and intel state is saved.
+server stops, the current clip is closed (its MP4 is complete) and intel state is saved. The
+clip's rotation tag and seal are left to `recover_pending()` at the next start, so a long clip
+cannot hold the stop past systemd's timeout.
 
 ## Orientation (important)
 

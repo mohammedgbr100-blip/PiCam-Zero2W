@@ -666,6 +666,24 @@ check("own recording mode and power", R._mode() == "continuous" and R._want() an
 R.set_settings({"mode": "follow", "power": "follow"})
 check("follow CAM-01 again", R._mode() == "motion")
 
+# heat guard: CAM-02 goes off before the governor has to slow CAM-01 down
+g = cam2.guard_reason
+check("guard: cool, no governor, power fine -> stays on", g(76.5, 72.0, None, 0x50000) is None)
+check("guard: at the limit -> off", (g(76.5, 76.5, None, 0) or "").startswith("CPU 76.5"))
+check("guard: governor active -> off", "governor" in (g(76.5, 70.0, 10, 0) or ""))
+check("guard: under-voltage now -> off", "under-voltage" in (g(76.5, 60.0, None, 0x1) or ""))
+check("guard: throttled now -> off", g(76.5, 60.0, None, 0x4) is not None)
+check("guard: only 'since boot' bits -> stays on", g(76.5, 60.0, None, 0x50005 & ~0x5) is None)
+check("guard: no temperature reading -> no decision on heat", g(76.5, None, None, None) is None)
+check("guard: 0 or false switches it off", g(0, 90.0, 10, 0x5) is None and g(False, 90.0, 10, 0x5) is None)
+check("guard: a broken limit falls back to 76.5", g("hot", 77.0, None, 0) is not None and g("hot", 76.0, None, 0) is None)
+R.c["enabled"] = True
+R.set_settings({"power": "on"})
+check("powered: enabled and power on", R.powered())
+R.set_settings({"power": "off"})
+check("powered: power off", not R.powered())
+R.set_settings({"power": "follow"})
+
 # network-camera plumbing (cam2net), no camera needed
 import cam2net  # noqa: E402
 env = cam2net.envelope("<x/>", "cam&1", "pw", to="http://h/onvif", nonce=b"\x00" * 16,

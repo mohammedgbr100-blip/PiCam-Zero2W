@@ -123,6 +123,7 @@ full stream at 10 fps twice that. Lower `live_fps` if the page stutters.
 |---|---|---|
 | `thermal_hot` | `78` | CPU °C at which the governor starts lowering the frame rate |
 | `thermal_cool` | `70` | CPU °C below which it raises it again |
+| `cam2_guard_c` | `76.5` | CPU °C at which CAM-02 is switched off (its power setting, no restart), so the governor need not slow CAM-01; also on an active governor or under-voltage. Never switched back on by itself. `0` = no guard |
 | `max_pixel_rate` | *(none)* | optional cap in pixels per second (width × height × fps). Lowers the fps offered for each mode, e.g. `21000000` on a weak power supply |
 
 ### Legacy keys

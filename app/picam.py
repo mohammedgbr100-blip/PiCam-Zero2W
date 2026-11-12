@@ -80,7 +80,7 @@ from timelapse import Timelapse
 http.client._MAXHEADERS = 40
 http.client._MAXLINE = 8192
 
-VERSION = "2.2"
+VERSION = "2.2.1"
 CONFIG_PATH = os.environ.get("PICAM_CONFIG", "/etc/picam/config.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -111,6 +111,7 @@ DEFAULTS = {
     "min_free_gb": 3,
     "thermal_hot": 78,      # deg C: the governor lowers the frame rate above this
     "thermal_cool": 70,     # deg C: and restores it below this
+    "cam2_guard_c": 76.5,   # deg C: CAM-02 is switched off before the governor slows CAM-01 (0 = never)
     "max_snapshot_gb": 2,   # photos have their own cap: they can never push recordings out
     "snapshot_min_interval": 2,   # s between saved photos (SNAP, 5MP, API)
 }
@@ -529,6 +530,8 @@ class Camera:
         self._fin_q = []
         self._fin_busy = False
         self._fin_cond = threading.Condition()
+        self._fin_stop = threading.Event()   # shutting down: finalising is left to the next start
+        self._fin_proc = None                # the remux ffmpeg running now, if any
         self._pending = {}           # clips not finalised yet: name -> {"rot", "kind"}
         self._pend_lock = threading.Lock()
         self._stop = threading.Event()
@@ -965,16 +968,28 @@ class Camera:
         """Tag a finished recording with its display rotation (stream copy, no re-encode)."""
         tmp = path[:-4] + ".rot.tmp"
         ccw = (360 - cw) % 360
+        if self._fin_stop.is_set():
+            return
         try:
-            r = subprocess.run(
+            p = subprocess.Popen(
                 ["nice", "-n", "15", "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                  "-display_rotation", str(ccw), "-i", path, "-c", "copy",
                  "-movflags", "+faststart", "-f", "mp4", tmp],
-                capture_output=True, text=True, timeout=600)
-            if r.returncode == 0 and os.path.getsize(tmp) > 0:
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            self._fin_proc = p                   # shutdown() may stop it
+            try:
+                _, err = p.communicate(timeout=600)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                _, err = p.communicate()
+            finally:
+                self._fin_proc = None
+            if self._fin_stop.is_set():
+                pass                             # stopped by shutdown(): the clip stays pending
+            elif p.returncode == 0 and os.path.getsize(tmp) > 0:
                 os.replace(tmp, path)
             else:
-                log.warning("rotate %s failed: %s", os.path.basename(path), r.stderr.strip()[:200])
+                log.warning("rotate %s failed: %s", os.path.basename(path), (err or "").strip()[:200])
         except Exception:
             log.exception("rotate %s", path)
         finally:
@@ -985,28 +1000,37 @@ class Camera:
                     pass
 
     def _finalize_loop(self):
-        """Finished recordings: rotation tag, then seal / upload (on_clip_ready)."""
+        """Finished recordings: rotation tag, then seal / upload (on_clip_ready). While the
+        service stops (_fin_stop) nothing new is started: clips still waiting keep their entry
+        in pending.json and recover_pending() finishes them at the next start."""
         while True:
             with self._fin_cond:
-                self._fin_cond.wait_for(lambda: self._fin_q or self._stop.is_set(), timeout=30)
+                self._fin_cond.wait_for(lambda: self._fin_q or self._stop.is_set() or self._fin_stop.is_set(),
+                                        timeout=30)
+                if self._fin_stop.is_set():
+                    return
                 if not self._fin_q:
                     if self._stop.is_set():
                         return
                     continue
                 path, cw, kind = self._fin_q.pop(0)
                 self._fin_busy = True
+            left = False
             try:
                 time.sleep(1)
-                if cw and os.path.exists(path) and os.path.getsize(path) > 0:
+                if not self._fin_stop.is_set() and cw and os.path.exists(path) and os.path.getsize(path) > 0:
                     self._remux(path, cw)
-                if self.on_clip_ready:
+                if self._fin_stop.is_set():
+                    left = True                  # stopping: the next start finishes this clip
+                elif self.on_clip_ready:
                     self.on_clip_ready(path, kind)
             except Exception:
                 log.exception("finalize %s", path)
             finally:
-                with self._pend_lock:
-                    self._pending.pop(os.path.basename(path), None)
-                    self._save_pending()
+                if not left:
+                    with self._pend_lock:
+                        self._pending.pop(os.path.basename(path), None)
+                        self._save_pending()
                 self._fin_busy = False
 
     # ---------- motion zones ----------
@@ -1367,13 +1391,29 @@ class Camera:
             self._spawn_motion()
 
     def shutdown(self):
+        """Stop quickly. The clip being recorded is closed (its MP4 is complete and plays), but
+        its rotation tag and seal are left to recover_pending() at the next start (a recovered
+        clip is not sent to Telegram): remuxing a long clip on the SD card can take minutes (a
+        3-minute clip once held a stop past systemd's 90 s, a 4-minute recording gap). A remux
+        already running is stopped; it only ever wrote a .rot.tmp, which the next start removes."""
+        with self._fin_cond:
+            self._fin_stop.set()
+            self._fin_cond.notify_all()
         self.stop()
-        deadline = time.time() + 45      # let the last clip get its rotation tag and seal
-        while time.time() < deadline:
-            with self._fin_cond:
-                if not self._fin_q and not self._fin_busy:
-                    break
-            time.sleep(0.5)
+        deadline = time.time() + 10      # a remux to stop, or a seal that was already running
+        while time.time() < deadline and self._fin_busy:
+            p = self._fin_proc
+            if p is not None and p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            time.sleep(0.2)
+        with self._pend_lock:
+            if self._pending:
+                log.info("left %d clip(s) for the next start: %s", len(self._pending), ", ".join(sorted(self._pending)))
+            self._save_pending()
         self._stop.set()
         with self._fin_cond:
             self._fin_cond.notify_all()
@@ -1905,6 +1945,28 @@ def _health_alert(key, text):
     TG.send_text(text + "\n" + _stamp_now())
 
 
+def cam2_guard(now):
+    """Housekeeping (every 5 s): switch CAM-02 off by its own power setting (saved, no restart)
+    when cam2.guard_reason() says so, before the thermal governor has to slow CAM-01 down.
+    It is never switched back on here: that stays the owner's choice, from CAM-02's power
+    switch on the page."""
+    if not CAM2.powered():
+        return
+    thr = HEALTH["throttled"] if now - HEALTH.get("throttled_at", 0) < 90 else None
+    why = cam2.guard_reason(CFG.get("cam2_guard_c", 76.5), cpu_temp(), CAM.gov_fps, thr)
+    if not why:
+        return
+    try:
+        CAM2.set_settings({"power": "off"})
+    except (OSError, ValueError) as e:
+        log.warning("cam2 guard: could not switch CAM-02 off: %s", e)
+        return
+    log.warning("cam2 guard: CAM-02 switched off: %s", why)
+    log_event("THERMAL", "CAM-02 OFF // " + why)
+    _health_alert("cam2-guard", "🌡️ أُطفئت الكاميرا 2 تلقائياً لحماية الكاميرا 1 (" + why
+                  + "). شغّلها من الصفحة بعد أن يبرد الجهاز.")
+
+
 def health_pass():
     try:
         r = subprocess.run(["vcgencmd", "get_throttled"], capture_output=True, text=True, timeout=5)
@@ -1913,6 +1975,7 @@ def health_pass():
         v = None
     prev = HEALTH["throttled"] or 0
     HEALTH["throttled"] = v
+    HEALTH["throttled_at"] = time.time()
     if v is not None:
         if v & 0x1 and not prev & 0x1:
             log_event("HEALTH", "UNDER-VOLTAGE // check charger and cable")
@@ -1993,6 +2056,7 @@ def housekeeping_loop():
         now = time.time()
         try:
             CAM.tick(now)
+            cam2_guard(now)
             if now - last_health >= 60:
                 last_health = now
                 health_pass()

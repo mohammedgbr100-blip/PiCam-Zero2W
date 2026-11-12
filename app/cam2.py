@@ -165,6 +165,27 @@ def cam2_config(cfg):
     return c
 
 
+def guard_reason(limit, temp, gov_fps, throttled):
+    """Why CAM-02 must be switched off now, or None. CAM-01 is the main camera: before the
+    thermal governor has to slow it down, CAM-02 goes off (picam.cam2_guard). Reasons: the CPU
+    at or above limit (config cam2_guard_c; 0 or false = never), the governor already active,
+    or under-voltage / throttling right now (bits 0 and 2 of get_throttled; the high bits only
+    say it happened since boot). Pure: tested."""
+    try:
+        limit = float(limit or 0)
+    except (TypeError, ValueError):
+        limit = 76.5
+    if limit <= 0:
+        return None
+    if temp is not None and temp >= limit:
+        return "CPU %.1f C" % temp
+    if gov_fps:
+        return "thermal governor active (CAM-01 at %s fps)" % gov_fps
+    if throttled is not None and throttled & 0x5:
+        return "under-voltage or throttling now"
+    return None
+
+
 def validate_settings(cur, patch, source="rtsp"):
     """CAM-02 settings from the page: a copy of cur with the valid keys of patch; ValueError
     for a bad value. Pure: tested."""
@@ -1039,6 +1060,10 @@ class Cam2:
         """CAM-02 on/off: its own, or CAM-01's switch."""
         p = self.s["power"]
         return p == "on" or (p == "follow" and self.want_on())
+
+    def powered(self):
+        """True while CAM-02 is enabled and its power setting (or CAM-01's switch) wants it on."""
+        return bool(self.c["enabled"]) and self._want()
 
     def _mode(self):
         """CAM-02 recording mode: its own, or CAM-01's."""

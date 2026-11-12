@@ -30,6 +30,7 @@ journalctl -u picam -n 100 --no-pager
 | CAM-02 `no frames from the camera`, or it keeps going offline | the camera is offline or got a new address, or its local viewers are used up (a Tapo allows 3, its app included) | give it a fixed address in the router; close live views in the Tapo app; `journalctl -u picam -g cam2` |
 | `/stream2.mp4` answers 503 `too many H.264 viewers (3)` | 3 pages already watch CAM-02 in HIGH or MAX | close one, or use BALANCED (MJPEG) |
 | CAM-02 live view stays black in an old browser | no MediaSource for H.264 | the page falls back to MJPEG; or pick BALANCED in CAM-02's settings |
+| CAM-02 switched itself off, event log `THERMAL CAM-02 OFF // ...` | the heat guard: the CPU reached `cam2_guard_c` (76.5 °C), the governor was active, or the power supply dipped | let the Pi cool, then switch CAM-02 on again from its power switch on the page; see the next row for what heats it |
 | `THERMAL` in the event log once CAM-02 runs | MJPEG made on the Pi (LOW / BALANCED, or motion `pixels`) costs 15 to 30 % of a core; a 1280x720 webcam about one core | network camera: HIGH or MAX (H.264 passed through, about 3 %) and motion `camera`; webcam: 640x480 ([CAMERA-NOTES.md](CAMERA-NOTES.md#cam-02-network-camera-tapo-c212-on-the-pi-zero-2-w)) |
 | CAM-02 `FAULT: ... Device or resource busy` | another program streams from the webcam | stop it; PiCam retries by itself |
 | CAM-02 `v4l2-ctl is missing` | `v4l-utils` not installed | `sudo apt install v4l-utils` |

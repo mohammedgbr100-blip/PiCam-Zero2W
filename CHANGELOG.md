@@ -1,6 +1,22 @@
 # Changelog
 
-## 2.2 (not deployed yet)
+## 2.2.1 (not deployed yet)
+
+**Added**
+- CAM-02 heat guard: before the thermal governor has to slow CAM-01 down, CAM-02 is switched
+  off by its own power setting (no restart): at `cam2_guard_c` (76.5 °C by default, `0` = never),
+  when the governor is already active, or on under-voltage or throttling right now. It shows as
+  `THERMAL CAM-02 OFF` in the event log and as a Telegram health message, and it never switches
+  CAM-02 back on by itself: that is the owner's choice, from the page.
+
+**Fixed**
+- A restart no longer waits for the last clip to be finished. Rotation tag and seal of the clip
+  that was recording are left to the next start (`recover_pending`), and a remux that
+  is running is stopped. Before, finishing a 3-minute clip on the SD card held the stop past
+  systemd's 90 s and left CAM-01 without recording for 4 minutes. A motion clip finished this way
+  is sealed at the next start but not sent to Telegram (like any clip recovered after a crash).
+
+## 2.2 (2026-11-12)
 
 A second camera (CAM-02), storage as a loop like a video recorder, and fixes for the medium
 findings of the independent security audit of 2.1.
