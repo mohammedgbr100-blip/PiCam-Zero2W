@@ -44,6 +44,11 @@ expect "file list needs login"                 401 "$(code GET /api/recordings)"
 expect "local POST needs login"                401 "$(code POST /api/mode -H "$J" -d '{"mode":"motion"}')"
 expect "page with login"                       200 "$(code GET / "${B[@]}")"
 has    "static assets carry a version"         'hud.js?v=[0-9]\{6,\}'
+has    "page preloads the original Share Tech Mono" 'ShareTechMono-Regular.ttf'
+curl -s -m 5 "${B[@]}" -o /dev/null -w '%{http_code} %{content_type}\n' $API/static/fonts/ShareTechMono-Regular.ttf > "$ST/out"
+has    "the font is served as font/ttf"        '^200 font/ttf'
+expect "the font's license text is served"     200 "$(code GET /static/fonts/OFL-ShareTechMono.txt "${B[@]}")"
+has    "... with the reserved font name"       "Reserved Font Name 'Share'"
 expect "token reads status"                    200 "$(code GET /api/status -H "Authorization: Bearer $TOK")"
 expect "token reads settings"                  200 "$(code GET /api/settings -H "Authorization: Bearer $TOK")"
 expect "token cannot list files"               403 "$(code GET /api/recordings -H "Authorization: Bearer $TOK")"

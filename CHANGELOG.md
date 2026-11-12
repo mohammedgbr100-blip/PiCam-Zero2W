@@ -33,6 +33,10 @@ repository.
   refuses to switch when the timer cannot be set.
 - SECURITY.md: threat model, where secrets are kept, known limitations; README: field mode and
   USB webcam marked experimental.
+- Fonts: Share Tech Mono is shipped as the unmodified original (`ShareTechMono-Regular.ttf`, from
+  Google Fonts) instead of a subset, because its name 'Share' is a Reserved Font Name that a
+  modified version may not use; the full SIL Open Font License text of both fonts is included
+  (`app/static/fonts/OFL-*.txt`).
 
 ## 2.2.1 (2026-11-12)
 

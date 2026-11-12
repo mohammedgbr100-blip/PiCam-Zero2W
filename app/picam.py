@@ -2821,7 +2821,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "not found"})
 
     STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
-                    ".woff2": "font/woff2", ".svg": "image/svg+xml", ".png": "image/png", ".txt": "text/plain"}
+                    ".woff2": "font/woff2", ".ttf": "font/ttf", ".svg": "image/svg+xml", ".png": "image/png",
+                    ".txt": "text/plain"}
 
     def _static(self, rel):
         """HUD assets (css/js/fonts) with a one-year cache; the page links them with ?v=."""
