@@ -3,7 +3,10 @@
 The system is "armed" (camera on, motion recording) while ANY enabled rule
 wants it: inside the schedule window, or nobody's phone is home. Actions fire
 only when that combined answer changes, so manual changes from the web page
-stay in effect until the next change.
+stay in effect until the next change, and a camera its owner switched OFF by
+hand is never switched on by an arm (picam.set_camera / auto_arm: the hold).
+A failed presence check is no sighting: it counts as "away" only after
+`away_minutes`, like a phone that stopped answering.
 
 Presence uses raw ARP requests (needs CAP_NET_RAW, given by the service unit).
 Phones answer ARP even while their screen is off, but some drop Wi-Fi in deep
@@ -219,12 +222,14 @@ class Automation:
                             e, away_s // 60)
             now = time.time()
             with self._lock:
-                home = any(now - self.devices.get(d["mac"], {}).get("last_seen", 0) < away_s for d in devs)
-            self.away = not home
+                seen = [d.get("name") or d["mac"] for d in devs
+                        if now - self.devices.get(d["mac"], {}).get("last_seen", 0) < away_s]
+            self.away = not seen
             if self.away:
                 arm_why.append("تعذّر فحص وجود الهواتف" if self.probe_error else "لا أحد في البيت")
             else:
-                disarm_why.append("يوجد أحد في البيت")
+                # named, so an owner who is not at home sees at once that a phone is being faked
+                disarm_why.append("يوجد أحد في البيت (" + "، ".join(seen) + ")")
             signals.append(self.away)
         else:
             self.away = None

@@ -575,7 +575,9 @@
     const ms = st.main_size || [0, 0];
     applyView();          // the label shows the preview size, which follows the settings
     $('v-label').textContent = 'CAM-01 · ' + ms[0] + 'X' + ms[1] + '@' + st.fps_set + (st.fov ? ' · ' + st.fov : '') + ' · ROT ' + st.rotation + (st.mirror ? ' · MIR' : '');
-    $('k-state').innerHTML = st.error && !st.camera_on ? '<span class="bad">FAULT</span>' : st.camera_on ? 'ONLINE' : '<span class="dim">OFFLINE</span>';
+    $('k-state').innerHTML = st.error && !st.camera_on ? '<span class="bad">FAULT</span>' : st.camera_on ? 'ONLINE'
+      : '<span class="dim">OFFLINE</span>' + (st.camera_held_off ? ' <span class="warn">· HELD OFF</span>' : '');
+    $('k-state').title = st.camera_held_off ? 'Switched off by hand: schedule and presence will not switch it on. CAM-01 ON ends the hold.' : '';
     $('k-res').textContent = ms[0] + 'X' + ms[1] + ' @' + st.fps_set + (st.fov ? ' ' + st.fov : '');
     $('k-sensor').textContent = st.sensor_mode ? st.sensor_mode[0] + 'X' + st.sensor_mode[1] : '---';
     $('k-bit').textContent = st.bitrate_mbps.toFixed(1) + ' MBPS' + (st.quality ? ' · ' + st.quality.toUpperCase() : '');
@@ -605,7 +607,7 @@
   $('b-power').onclick = () => act(() => api('/api/camera', { on: !S.st.camera_on }));
   $('modes').onclick = (e) => {
     const m = e.target.dataset && e.target.dataset.mode;
-    if (m && S.st && m !== S.st.mode) act(() => api('/api/mode', { mode: m }));
+    if (m && S.st && (m !== S.st.mode || S.st.alerts_paused)) act(() => api('/api/mode', { mode: m }));   // the active mode too while paused: it resumes the alerts
   };
   $('b-snap').onclick = () => act(async () => { const r = await api('/api/snapshot', {}); msg('STILL SAVED ' + r.saved, 'ok'); return api('/api/status'); });
 
@@ -789,6 +791,7 @@
     if (pr.enabled && pr.devices.length) parts.push('PRESENCE ' + (a.away === null ? 'PROBING' : a.away ? '<span class="warn">NOBODY HOME</span>' : '<span class="ok">HOME</span>'));
     if (a.armed_by_rules !== null && parts.length) parts.push('RULES → ' + (a.armed_by_rules ? 'ARM' : 'DISARM'));
     if (a.alerts_paused) parts.push('<span class="warn">ALERTS PAUSED</span> (RECORDING GOES ON; CAMERA MOVED / COVERED ALERTS STILL SENT)');
+    if (a.camera_held_off && parts.length) parts.push('<span class="warn">CAMERA HELD OFF</span> (SWITCHED OFF BY HAND: RULES WILL NOT START IT UNTIL CAM-01 ON)');
     $('auto-status').innerHTML = parts.length ? parts.join(' · ') : '<span class="dim">AUTO-ARM INACTIVE</span>';
     if (a.error) $('auto-status').innerHTML += '<br><span class="warn">' + esc(a.error) + '</span>';
     if (a.probe_error) $('auto-status').innerHTML += '<br><span class="warn">PRESENCE CHECK FAILED: ' + esc(a.probe_error) + '</span>';

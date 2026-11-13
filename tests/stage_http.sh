@@ -18,6 +18,8 @@ head -c 200000 /dev/urandom > "$ST/data/recordings/2026-11-10_10-00-00_motion.mp
 API=http://127.0.0.1:9100
 FAIL=0
 
+# On a PC without Picamera2 the server runs on the stand-ins in tests/stubs (it never opens a camera here)
+python3 -c "import picamera2, libcamera" 2>/dev/null || export PYTHONPATH="$SRC/tests/stubs"
 start() { PICAM_CONFIG="$ST/config.json" python3 "$SRC/app/picam.py" > "$ST/log.txt" 2>&1 & PID=$!
   for i in $(seq 1 40); do curl -s -o /dev/null -m 2 $API/api/status && return 0; sleep 0.5; done
   echo "STAGING DID NOT START"; tail -20 "$ST/log.txt"; exit 1; }
@@ -35,7 +37,7 @@ start
 echo "auth and scopes"
 expect "local status without login"            200 "$(code GET /api/status)"
 has    "old settings file migrated (rot 180)"  '"display_rotation": 180'
-has    "version 2.2.2 reported"                '"version": "2.2.2"'
+has    "version 2.2.3 reported"                '"version": "2.2.3"'
 has    "old settings file gets the standard preview" '"preview": "standard"'
 expect "page needs login"                      401 "$(code GET /)"
 expect "snapshot needs login"                  401 "$(code GET /snapshot.jpg)"
@@ -139,6 +141,27 @@ print(s.recv(300).decode(errors="replace").split("\r\n")[0])
 EOF
 )
 case "$CUT" in *" 400 "*) echo "  ok   camera: body cut short refused";; *) echo "  FAIL camera: body cut short: $CUT"; FAIL=1;; esac
+# two Content-Length headers: which body is meant is unclear, so nothing is done
+DUP=$(PW="$PW" python3 -I - <<'PYEOF'
+import base64, os, socket
+s = socket.create_connection(("127.0.0.1", 9100), 5)
+auth = base64.b64encode(("admin:" + os.environ["PW"]).encode()).decode()
+body = '{"on": false}'
+s.sendall(("POST /api/camera HTTP/1.1\r\nHost: 127.0.0.1:9100\r\nAuthorization: Basic " + auth +
+           "\r\nContent-Type: application/json\r\nContent-Length: %d\r\nContent-Length: 2\r\n\r\n%s" % (len(body), body)).encode())
+s.settimeout(10)
+print(s.recv(300).decode(errors="replace").split("\r\n")[0])
+PYEOF
+)
+case "$DUP" in *" 400 "*) echo "  ok   two Content-Length headers refused";; *) echo "  FAIL two Content-Length headers: $DUP"; FAIL=1;; esac
+REC=2026-11-10_10-00-00_motion.mp4
+expect "lock: no locked value refused"         400 "$(code POST /api/lock "${B[@]}" -H "$J" -d "{\"type\":\"recordings\",\"name\":\"$REC\"}")"
+expect "lock: \"false\" refused"                400 "$(code POST /api/lock "${B[@]}" -H "$J" -d "{\"type\":\"recordings\",\"name\":\"$REC\",\"locked\":\"false\"}")"
+expect "features: presence \"false\" refused"   400 "$(code POST /api/features "${B[@]}" -H "$J" -d '{"presence":{"enabled":"false"}}')"
+expect "features: telegram forget \"false\" refused" 400 "$(code POST /api/features "${B[@]}" -H "$J" -d '{"telegram":{"forget":"false"}}')"
+expect "settings: mirror \"false\" refused"     400 "$(code POST /api/settings "${B[@]}" -H "$J" -d '{"mirror":"false"}')"
+expect "ptz: reset \"false\" refused"           400 "$(code POST /api/ptz "${B[@]}" -H "$J" -d '{"reset":"false"}')"
+expect "intel: tamper \"false\" refused"        400 "$(code POST /api/intel "${B[@]}" -H "$J" -d '{"tamper":{"moved":"false"}}')"
 
 echo "CAM-02 (USB webcam), camera off"
 expect "stream2 needs login"                   401 "$(code GET /stream2.mjpg)"
@@ -187,9 +210,15 @@ expect "chain still verifies"                  200 "$(code POST /api/evidence/ve
 has    "chain ok with 3 records"               '"ok": true, "records": 3'
 expect "path tricks refused"                   400 "$(code GET '/files/recordings/..%2Fsettings.json' "${B[@]}")"
 
+echo "explicit OFF holds the camera (it is off here, so OFF starts nothing)"
+expect "camera OFF by hand"                    200 "$(code POST /api/camera "${B[@]}" -H "$J" -d '{"on":false}')"
+has    "status says held off"                  '"camera_held_off": true'
+curl -s -m 5 "${B[@]}" $API/api/features > "$ST/out"; has "automation panel data says held off" '"camera_held_off": true'
+
 echo "restart keeps state"
 sleep 6   # housekeeping writes the deferred settings
 stop; start
+curl -s -m 5 $API/api/status > "$ST/out"; has "the hold survived the restart" '"camera_held_off": true'
 curl -s -m 5 $API/api/events > "$ST/out"; has "event log survived the restart" '"kind": "MODE"'
 SEQ=$(python3 -c "import json;print(max(e['seq'] for e in json.load(open('$ST/out'))))")
 code POST /api/mode "${B[@]}" -H "$J" -d '{"mode":"motion"}' > /dev/null

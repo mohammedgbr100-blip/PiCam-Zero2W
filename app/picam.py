@@ -36,6 +36,7 @@ docs/CONFIGURATION.md (every config key), docs/CAMERA-NOTES.md (sensor quirks).
 """
 import base64
 import collections
+import glob
 import hashlib
 import http.client
 import io
@@ -81,7 +82,7 @@ from timelapse import Timelapse
 http.client._MAXHEADERS = 40
 http.client._MAXLINE = 8192
 
-VERSION = "2.2.2"
+VERSION = "2.2.3"
 CONFIG_PATH = os.environ.get("PICAM_CONFIG", "/etc/picam/config.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -204,15 +205,26 @@ def snapshot_refusal():
     return None
 
 
-def _write_json(path, obj, mode=None):
-    tmp = path + ".tmp"
-    if mode is None:
-        fh = open(tmp, "w")
-    else:
-        fh = os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w")
-    with fh:
-        json.dump(obj, fh, ensure_ascii=False)
-    os.replace(tmp, path)
+def _write_json(path, obj, mode=None, sync=False):
+    """Replace a state file in one step, never half-written: a temporary file of this writer
+    only (two threads saving at once used to share one), then renamed. sync=True also flushes
+    it to the card first (state.json: the owner's hold must survive a power cut); the others
+    skip that, since some are written under the camera lock while a clip starts."""
+    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666 if mode is None else mode)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(obj, fh, ensure_ascii=False)
+            if sync:
+                fh.flush()
+                os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def default_settings():
@@ -312,19 +324,47 @@ def apply_settings(cfg, s):
 
 
 def load_state():
+    """state.json; a missing file is a fresh install. A file that cannot be read is treated as
+    held off (camera stays off, the page shows why): a hold must never be lost silently."""
+    unreadable = False
     try:
         with open(STATE_PATH) as f:
             st = json.load(f)
-    except (FileNotFoundError, ValueError):
+        if not isinstance(st, dict):
+            raise ValueError("not an object")
+    except FileNotFoundError:
         st = {}
+    except (OSError, ValueError):
+        st, unreadable = {"camera_on": False}, True
     st.setdefault("camera_on", False)
+    st["held_off"] = unreadable or st.get("held_off") is True
+    st["unreadable"] = unreadable
     if st.get("mode") not in MODES:
         st["mode"] = "motion"
     return st
 
 
+# The owner's explicit OFF (page, picamctl, an API client) is a hold: automation (schedule,
+# presence) and boot_camera "on" never switch the camera on again; only an explicit ON does.
+# Kept in state.json, so it survives restarts and power cuts.
+HOLD = {"off": load_state()["held_off"]}
+_STATE_LOCK = threading.Lock()
+# One explicit on/off or automatic arm at a time, so an owner's OFF can never land between
+# the hold check and the start of an arm (see set_camera, auto_arm).
+_POWER_LOCK = threading.RLock()
+
+
 def save_state(camera_on, mode):
-    _write_json(STATE_PATH, {"camera_on": camera_on, "mode": mode})
+    with _STATE_LOCK:
+        _write_json(STATE_PATH, {"camera_on": camera_on, "mode": mode, "held_off": HOLD["off"]}, sync=True)
+
+
+def boot_wants_camera(cfg, st):
+    """Start the camera with the service? The last state, or boot_camera "on", but never
+    a camera its owner switched off (held_off)."""
+    if st.get("held_off"):
+        return False
+    return cfg.get("boot_camera", "last") == "on" or bool(st.get("camera_on"))
 
 
 # ---------- event log (shown in the HUD, pushed over SSE, kept across restarts) ----------
@@ -1350,7 +1390,9 @@ class Camera:
                 self._retry_n += 1
                 self._retry_at = now + min(300, 20 * self._retry_n)
                 log.warning("camera is down, restart attempt %d", self._retry_n)
-                if self.start():
+                with self.lock:                  # stop() takes it too: an OFF meanwhile wins
+                    started = self.want_on and self.start()
+                if started:
                     self._retry_n = 0
                     log_event("HEAL", "camera restarted")
                     if self.on_notice:
@@ -1480,17 +1522,25 @@ def _pick(value, allowed, name):
     return v
 
 
+def _flag(value, name):
+    """A yes/no from a client: only a real JSON true or false ("false", 0 or null would be
+    read the wrong way round by bool())."""
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be true or false")
+    return value
+
+
 def update_features(body):
     """Validate a partial update from the web page and save it."""
     with FEAT_LOCK:
         f = _copy(FEATURES)
         if isinstance(body.get("telegram"), dict):
             t, ft = body["telegram"], f["telegram"]
-            if t.get("forget"):  # unlink: drop token and chat
+            if "forget" in t and _flag(t["forget"], "forget"):  # unlink: drop token and chat
                 ft.update({"enabled": False, "token": "", "chat_id": "", "chat_name": ""})
             for k in ("enabled", "send_photo", "send_clips"):
                 if k in t:
-                    ft[k] = bool(t[k])
+                    ft[k] = _flag(t[k], k)
             if "cooldown" in t:
                 ft["cooldown"] = _pick(t["cooldown"], (15, 30, 60, 120, 300, 600), "cooldown")
             if t.get("token"):
@@ -1508,7 +1558,7 @@ def update_features(body):
         if isinstance(body.get("schedule"), dict):
             s, fs = body["schedule"], f["schedule"]
             if "enabled" in s:
-                fs["enabled"] = bool(s["enabled"])
+                fs["enabled"] = _flag(s["enabled"], "schedule enabled")
             for k in ("start", "end"):
                 if k in s:
                     if not TIME_RE.match(str(s[k])):
@@ -1517,7 +1567,7 @@ def update_features(body):
         if isinstance(body.get("presence"), dict):
             p, fp = body["presence"], f["presence"]
             if "enabled" in p:
-                fp["enabled"] = bool(p["enabled"])
+                fp["enabled"] = _flag(p["enabled"], "presence enabled")
             if "away_minutes" in p:
                 fp["away_minutes"] = _pick(p["away_minutes"], (5, 10, 15, 30, 60), "away minutes")
             if "devices" in p:
@@ -1536,7 +1586,7 @@ def update_features(body):
         if isinstance(body.get("timelapse"), dict):
             t, ft = body["timelapse"], f["timelapse"]
             if "enabled" in t:
-                ft["enabled"] = bool(t["enabled"])
+                ft["enabled"] = _flag(t["enabled"], "timelapse enabled")
             if "interval" in t:
                 ft["interval"] = _pick(t["interval"], (30, 60, 120, 300), "interval")
         if "zones" in body:
@@ -1570,7 +1620,8 @@ def features_view():
     f["presence"]["status"] = AUTO.device_status()
     f["automation"] = {"away": AUTO.away, "schedule_active": AUTO.schedule_active,
                        "armed_by_rules": AUTO.last_desired, "error": AUTO.last_error,
-                       "alerts_paused": ALERTS["paused"], "probe_error": AUTO.probe_error}
+                       "alerts_paused": ALERTS["paused"], "probe_error": AUTO.probe_error,
+                       "camera_held_off": HOLD["off"]}
     f["timelapse"]["status"] = {"frames_today": TL.frames_today(), "building": TL.building,
                                 "last_error": TL.last_error}
     f["zone_grid"] = [ZONE_COLS, ZONE_ROWS]
@@ -1671,11 +1722,40 @@ def intel_emit(kind, msg, alert=False, data=None):
         TG.send_text(text)
 
 
+def set_camera(on, who="the page"):
+    """An explicit on/off from the owner or an API client (who: shown in the OFF notice).
+    OFF holds the camera off: no automation switches it on again until an explicit ON. Either
+    choice ends an alert pause. Serialised with auto_arm, so an OFF cannot be undone by an arm
+    that was already under way."""
+    with _POWER_LOCK:
+        was_on = CAM.want_on
+        HOLD["off"] = not on
+        ALERTS["paused"] = False
+        ok = CAM.start() if on else (CAM.stop() or True)
+        save_state(CAM.on, CAM.mode)
+    if not on:
+        log_event("CAM", "HELD OFF BY OWNER // AUTOMATION WILL NOT START IT")
+        if was_on:
+            # an OFF can also come from an API token: the owner should hear of it either way
+            TG.send_text("⏹ أُطفئت الكاميرا يدوياً (" + who + "). لن تُشغَّل تلقائياً حتى تشغيلها يدوياً.")
+    return ok
+
+
 def auto_arm(reason):
-    ALERTS["paused"] = False
-    CAM.set_mode("motion")
-    ok = CAM.start()
-    save_state(CAM.on, CAM.mode)
+    with _POWER_LOCK:
+        ALERTS["paused"] = False
+        held = HOLD["off"]
+        if not held:
+            CAM.set_mode("motion")
+            ok = CAM.start()
+            save_state(CAM.on, CAM.mode)
+    if held:
+        # privacy: a camera its owner switched off stays off, whatever the rules say
+        log.info("auto arm skipped, the camera is held off by its owner: %s", reason)
+        log_event("AUTO", "ARM SKIPPED // CAMERA HELD OFF BY OWNER")
+        TG.send_text("⏸ حان وقت التفعيل التلقائي (" + reason + ") لكن الكاميرا مطفأة يدوياً، فلن تُشغَّل."
+                     "\nشغّلها من الصفحة إذا أردت المراقبة.")
+        return
     log.info("auto arm: %s", reason)
     log_event("AUTO", "ARMED")
     TG.send_text("🔒 تم تفعيل المراقبة تلقائياً: " + reason + ("" if ok else "\n⚠️ تعذّر تشغيل الكاميرا"))
@@ -1689,7 +1769,9 @@ def auto_disarm(reason):
         ALERTS["paused"] = True
         log.info("auto disarm (alerts paused, recording continues): %s", reason)
         log_event("AUTO", "ALERTS PAUSED // RECORDING CONTINUES")
-        TG.send_text("🔕 أُوقفت التنبيهات مؤقتاً والتسجيل مستمر: " + reason)
+        TG.send_text("🔕 أُوقفت التنبيهات مؤقتاً والتسجيل مستمر: " + reason
+                     + "\nإذا لم يكن هذا الجهاز في البيت فقد يكون منتحَلاً: اضغط زر وضع التسجيل (MOTION أو CONT، حتى المفعّل) في الصفحة لإعادة التنبيهات."
+                     + "\nتنبيهات تحريك الكاميرا أو تغطيتها تصل في كل الأحوال.")
         return
     if action == "live_only":
         CAM.set_mode("off")
@@ -2227,6 +2309,8 @@ def status():
         # --- added in 2.2 ---
         "alerts_paused": ALERTS["paused"],
         "presence_error": AUTO.probe_error,
+        # --- added in 2.2.3 ---
+        "camera_held_off": HOLD["off"],
         # share of the sensor's active area the current frames really use (from ScalerCrop)
         "fov_pct": fov_pct(CAM.sensor.get("crop")) if CAM.on else None,
         "time_synced": HEALTH["time_synced"],
@@ -2397,6 +2481,7 @@ class Handler(BaseHTTPRequestHandler):
                 if secrets.compare_digest(digest, str(t.get("sha256", ""))):
                     need = self.TOKEN_SCOPE.get((self.command, path))
                     if need and need in (t.get("scopes") or []):
+                        self._token_name = str(t.get("name", "?"))[:40]
                         return "token"
                     return self._deny(403, "token '%s' is not allowed to %s %s" % (
                         t.get("name", "?"), self.command, path))
@@ -2451,6 +2536,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding"):
             self.close_connection = True           # the body would stay in the stream
             raise BadBody("chunked or encoded bodies are not supported: send Content-Length")
+        if len(self.headers.get_all("Content-Length") or []) > 1:
+            self.close_connection = True           # two lengths: which body is meant is unclear
+            raise BadBody("more than one Content-Length")
         cl = (self.headers.get("Content-Length") or "0").strip()
         if not re.fullmatch(r"\d{1,9}", cl):
             self.close_connection = True
@@ -2607,9 +2695,8 @@ class Handler(BaseHTTPRequestHandler):
             on = body.get("on")
             if not isinstance(on, bool):        # "false", 0, a missing key: never guess
                 return self._send(400, {"error": "on must be true or false"})
-            ALERTS["paused"] = False            # an explicit choice ends an automatic pause
-            ok = CAM.start() if on else (CAM.stop() or True)
-            save_state(CAM.on, CAM.mode)
+            who = ("API token " + getattr(self, "_token_name", "?")) if auth == "token" else "the page or picamctl"
+            ok = set_camera(on, who)            # OFF is a hold, see set_camera()
             return self._send(200 if ok else 500, status())
         if path == "/api/mode":
             mode = body.get("mode")
@@ -2622,6 +2709,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             cur = CFG.get("settings", default_settings())
             try:
+                if "mirror" in body:
+                    _flag(body["mirror"], "mirror")     # strict here; old settings files stay readable
                 s = validate_settings(body, cur)
             except (ValueError, TypeError) as e:
                 return self._send(400, {"error": str(e)})
@@ -2654,7 +2743,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"current": CFG["imaging"]})
         if path == "/api/ptz":
             try:
-                ptz = dict(optics.PTZ_DEFAULT) if body.get("reset") else optics.validate_ptz(CFG["ptz"], body)
+                reset = _flag(body["reset"], "reset") if "reset" in body else False
+                ptz = dict(optics.PTZ_DEFAULT) if reset else optics.validate_ptz(CFG["ptz"], body)
             except (ValueError, TypeError) as e:
                 return self._send(400, {"error": str(e)})
             CAM.set_ptz(ptz)
@@ -2734,11 +2824,14 @@ class Handler(BaseHTTPRequestHandler):
             name = str(body.get("name", ""))
             if kind not in ("recordings", "snapshots") or not NAME_RE.match(name):
                 return self._send(400, {"error": "bad request"})
+            locked = body.get("locked")
+            if not isinstance(locked, bool):     # a missing or "false" value must never unlock evidence
+                return self._send(400, {"error": "locked must be true or false"})
             try:
-                EVID.set_lock(name, bool(body.get("locked")), kind)
+                EVID.set_lock(name, locked, kind)
             except FileNotFoundError:
                 return self._send(404, {"error": "not found"})
-            log_event("EVID", ("LOCKED " if body.get("locked") else "UNLOCKED ") + name[:19])
+            log_event("EVID", ("LOCKED " if locked else "UNLOCKED ") + name[:19])
             return self._send(200, {"name": name, "locked": name in EVID.locked})
         if path == "/api/evidence/verify":
             name = str(body.get("name") or "")
@@ -3042,6 +3135,12 @@ def main():
         log.warning("no password set in %s: the web page and all actions are locked "
                     "(set one with: sudo picamctl passwd)", CONFIG_PATH)
 
+    # temporary files of state writes cut off by a power cut (their names carry the writer)
+    for f in glob.glob(os.path.join(DATA_DIR, "*.json.*.tmp")):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
     load_event_log()
     apply_settings(CFG, load_settings())
     # leftovers of an interrupted rotation pass, and empty clips left by a power cut
@@ -3058,13 +3157,26 @@ def main():
 
     st = load_state()
     CAM.mode = st["mode"]
-    # "boot_camera": "on" (always start the camera with the service) or "last" (restore state)
-    if CFG.get("boot_camera", "last") == "on" or st["camera_on"]:
+    HOLD["off"] = st["held_off"]
+    # "boot_camera": "on" (always start the camera with the service) or "last" (restore state);
+    # a camera held off by its owner stays off either way
+    if st["unreadable"]:
+        log.warning("%s cannot be read: the camera stays off until switched on", STATE_PATH)
+        log_event("HEALTH", "STATE FILE UNREADABLE // CAMERA HELD OFF")
+        TG.send_text("⚠️ ملف حالة الكاميرا تالف، فبقيت الكاميرا مطفأة. شغّلها من الصفحة.")
+    elif st["held_off"]:
+        log_event("CAM", "HELD OFF BY OWNER // NOT STARTED")
+    if boot_wants_camera(CFG, st):
         def first_start():
-            # the camera may not be ready right after boot: the watchdog keeps retrying
-            if CAM.start():
-                save_state(CAM.on, CAM.mode)
-            else:
+            # the camera may not be ready right after boot: the watchdog keeps retrying.
+            # Under the power lock and with the hold read again, like any other start.
+            with _POWER_LOCK:
+                if HOLD["off"]:
+                    return
+                started = CAM.start()
+                if started:
+                    save_state(CAM.on, CAM.mode)
+            if not started:
                 log_event("CAM", "FAULT: start failed, retrying")
         threading.Thread(target=first_start, daemon=True).start()
 

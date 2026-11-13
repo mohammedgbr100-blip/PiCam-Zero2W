@@ -126,6 +126,13 @@ check("rejects a point outside the frame", raises(lambda: intel.validate(None, {
 check("rejects a too short line", raises(lambda: intel.validate(None, {"tripwires": [{"a": [0.5, 0.5], "b": [0.51, 0.5]}]})))
 check("rejects a bad loiter time", raises(lambda: intel.validate(None, {"loiter_s": 7})))
 check("partial update keeps the rest", intel.validate(cfg, {"lights_log": False})["tripwires"] == cfg["tripwires"])
+check("switches need a real true/false (\"false\", 0, null refused)",
+      raises(lambda: intel.validate(None, {"tamper": {"moved": "false"}}))
+      and raises(lambda: intel.validate(None, {"lights_log": 0}))
+      and raises(lambda: intel.validate(None, {"report": {"enabled": None}}))
+      and intel.validate(None, {"tamper": {"moved": False}})["tamper"]["moved"] is False)
+check("a stored config is still read without that check",
+      intel.validate({"lights_log": 1}, None)["lights_log"] == 1)
 
 tmp = tempfile.mkdtemp(prefix="picam-test-")
 emitted, thumbs = [], []
@@ -390,6 +397,32 @@ L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
 check("a glued last line is kept as damage, not repaired at start-up",
       L2.damaged == 2 and L2.repaired == [] and L2.seq == 1, "%s %s" % (L2.damaged, L2.repaired))
 
+d, r, L = fresh_ledger("huge-seq")
+L.seal(clip(r, "a.mp4", b"a" * 300))
+with open(L.path, "a") as f:
+    f.write('{"seq":%d,"t":1,"op":"seal","kind":"recordings","file":"z.mp4","prev":"%s","h":"0"}\n' % (10 ** 4000, L.head))
+L2 = evidence.Evidence(d, {"recordings": r, "snapshots": r})
+try:
+    L2.seal(clip(r, "b.mp4", b"b" * 300))
+    sealed_after = True
+except Exception:
+    sealed_after = False
+check("an absurd seq is an unreadable line, and sealing goes on after a restart",
+      L2.damaged == 2 and sealed_after and L2.seq == 2, "%s %s %s" % (L2.damaged, sealed_after, L2.seq))
+
+for field, value in (("h", "f" * 64), ("seq", 77), ("file", "other.mp4")):
+    d, r, L = fresh_ledger("altered-" + field)
+    for x in "abcd":
+        L.seal(clip(r, x + ".mp4", x.encode() * 300))
+    lines = open(L.path).read().splitlines()
+    rec = json.loads(lines[1])
+    rec[field] = value                                 # one field of record 2 changed
+    lines[1] = json.dumps(rec, separators=(",", ":"))
+    open(L.path, "w").write("\n".join(lines) + "\n")
+    v = L.verify_chain()
+    check("one altered field (%s) is one break" % field,
+          [(b["line"], b["reason"]) for b in v["breaks"]] == [(2, "record altered")], str(v["breaks"]))
+
 d, r, L = fresh_ledger("infinity")
 L.seal(clip(r, "a.mp4", b"a" * 300))
 with open(L.path, "a") as f:
@@ -513,6 +546,13 @@ A2.devices["AA:BB:CC:DD:EE:FF"]["last_seen"] = time.time() - 11 * 60
 A2.evaluate()
 check("failed checks for longer than away_minutes: armed (fail safe)",
       A2.away is True and armed and not armed[0].startswith("DISARM"), str(armed))
+
+# "someone is home" names the device that was seen: a faked phone is visible to its owner
+armed.clear()
+A2._probe = lambda devs: None                         # a probe that worked
+A2.devices["AA:BB:CC:DD:EE:FF"]["last_seen"] = time.time()
+A2.evaluate()
+check("disarm reason names the phone that was seen", armed and armed[-1].startswith("DISARM") and "(P)" in armed[-1], str(armed))
 
 # no rule left (presence switched off while alerts were paused): the pause must be ended
 called = []

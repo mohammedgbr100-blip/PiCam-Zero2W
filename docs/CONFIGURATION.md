@@ -57,7 +57,7 @@ Locked evidence files are never deleted by retention.
 | `motion_fraction` | `0.012` | share of watched pixels that must change to trigger (1.2 %) |
 | `timestamp` | `true` | burn date and time into recordings |
 | `timestamp_live` | `false` | also burn it into the live stream (the page already shows a clock; snapshots get a stamp anyway) |
-| `boot_camera` | `"last"` | `"last"`: restore on/off from before. `"on"`: always start the camera with the service |
+| `boot_camera` | `"last"` | `"last"`: restore on/off from before. `"on"`: always start the camera with the service, except when its owner switched it off by hand (the hold stays until an explicit ON) |
 
 ### Second camera (CAM-02)
 

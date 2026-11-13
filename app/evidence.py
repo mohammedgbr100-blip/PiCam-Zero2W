@@ -65,7 +65,7 @@ def _record(line):
     if not isinstance(rec, dict):
         return None
     try:
-        if not isinstance(rec["seq"], int) or isinstance(rec["seq"], bool) or rec["seq"] < 1:
+        if not isinstance(rec["seq"], int) or isinstance(rec["seq"], bool) or not 1 <= rec["seq"] <= 10 ** 12:
             return None
         str(rec["h"]), str(rec["prev"]), str(rec["op"])
         if not isinstance(rec.get("file"), (str, type(None))):
@@ -289,6 +289,7 @@ class Evidence:
         # prev / seq_now: hash and seq of the last readable record; count: readable records
         prev, seq_now, count, first, last = GENESIS, 0, 0, None, None
         breaks, repaired, torn, pending = [], [], [], []
+        prev_alt = None         # recomputed hash of the last record when it failed its own
         missing = False
         try:
             with open(self.path, "rb") as f:
@@ -300,7 +301,12 @@ class Evidence:
                         pending.append((i, _glued(line)))  # unreadable: what follows tells
                         continue
                     seq = rec["seq"]
-                    linked = rec["prev"] == prev and seq == seq_now + 1
+                    if prev_alt is not None:
+                        # after a record that failed its own hash (already one break): link to
+                        # its stored or its recomputed hash, whatever field was changed
+                        linked = rec["prev"] in (prev, prev_alt)
+                    else:
+                        linked = rec["prev"] == prev and seq == seq_now + 1
                     selfok = rec["h"] == _digest(rec)
                     after_gap = False
                     if pending:
@@ -326,6 +332,7 @@ class Evidence:
                     # resync on the record's own number: one gap is one break, not a break for
                     # every record after it
                     prev, seq_now = rec["h"], seq
+                    prev_alt = None if selfok else _digest(rec)
                     count += 1
                     first = first or rec.get("t")
                     last = rec.get("t")

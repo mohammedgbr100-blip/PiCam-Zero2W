@@ -86,7 +86,7 @@ Then `sudo systemctl restart picam`.
 
 | Path | Auth | Body | Does |
 |---|---|---|---|
-| `/api/camera` | token arm | `{"on": true}` | camera on/off |
+| `/api/camera` | token arm | `{"on": true}` or `{"on": false}` (a real boolean, else 400) | camera on/off. OFF is a hold: schedule, presence and `boot_camera: "on"` never switch the camera on again until an explicit ON; `camera_held_off` in the status shows it |
 | `/api/mode` | token arm | `{"mode": "off\|motion\|continuous"}` | recording mode |
 | `/api/snapshot` | token snapshot | `{}`, or `{"cam": 2}` for CAM-02 | save a photo, returns `{"saved": name}` (`<time>_cam2.jpg` for CAM-02; full size from a network camera). 429 within `snapshot_min_interval` of the last photo (one limit for both cameras), 507 when free space is below `min_free_gb`, 409 when that camera is off |
 | `/api/cam2/settings` | login | any of `live` (LOW/BALANCED/HIGH/MAX), `rotation`, `mirror`, `mode` (follow/off/motion/continuous), `power` (follow/on/off), `motion` (camera/pixels) | CAM-02's own settings, applied at once, saved in `<data_dir>/cam2.json`; `GET` returns them with the live modes |

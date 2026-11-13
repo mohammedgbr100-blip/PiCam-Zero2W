@@ -18,9 +18,21 @@ it does not try to resist someone who already has root on the Pi.
   of PiCam without setting `"localhost_read": false`: through a proxy every visitor looks like a
   program on the Pi.
 - Phone presence (auto-arm) can be faked by anyone on the Wi-Fi. With the default disarm action
-  `keep_recording` a faked phone can only pause alerts, never stop the recording.
+  `keep_recording` a faked phone can only pause alerts, never stop the recording. When the pause
+  starts it is announced on Telegram with the name of the device that was seen, so an owner who
+  is away can spot a fake then. A fake that takes over just as the real phone leaves (the pause
+  already set while the owner was home) sends no new message: the pause then shows only on the
+  page (ALERTS PAUSED). Alerts for a camera that is moved or covered go out during a pause, and
+  any explicit choice on the page (a mode button, the active one too) ends it.
+- A camera its owner switched off by hand (page, `picamctl off`, an API client) is held off:
+  schedule, presence and `boot_camera` never switch it on again until an explicit ON. Every OFF
+  of a running camera is announced on Telegram with who did it (the page or an API token).
 - The evidence ledger (SHA-256 hash chain, append-only) shows changes made through the web
-  login or by other users; root on the Pi can rewrite it.
+  login or by other users; root on the Pi can rewrite it. The chain has no key: the PiCam service
+  account (a compromised PiCam process, say) can append records that link correctly. While the
+  service runs, verification reports them (the ledger no longer ends where the service wrote it);
+  after a restart they verify. The full head hash in the daily Telegram report is the outside
+  record to compare against.
 
 What is protected, and how, is described in [docs/API.md](docs/API.md#who-may-call-what).
 

@@ -1,6 +1,38 @@
 # Changelog
 
-## 2.2.2 (not released yet)
+## 2.2.3 (not released yet)
+
+**Security / privacy**
+- An explicit OFF holds the camera off. Switching the camera off by hand (page, `picamctl off`,
+  an API client) is saved as a hold in `state.json`: schedule, presence and `boot_camera: "on"`
+  never switch it on again, also after a restart, until an explicit ON. Automation tells the
+  owner when it skipped an arm for that reason. Before, the next schedule window or an empty
+  house switched on a camera the owner had switched off for privacy. Shown as HELD OFF on the
+  page and as `camera_held_off` in the status.
+  An explicit OFF and an automatic arm are serialised, so an OFF pressed while an arm is under
+  way still wins; the watchdog re-checks the owner's choice under the camera lock. An OFF of a
+  running camera is announced on Telegram, with who did it (the page or an API token).
+- State files are written through a temporary file of their own, then renamed (two threads
+  saving at once used to share one temporary file); `state.json` is also flushed to the card
+  first, and leftovers of writes cut off by a power cut are removed at start. A `state.json` that
+  cannot be read keeps the camera held off, with a warning, instead of losing the hold.
+- Alert pause: the Telegram message names the device that was seen at home and says how to
+  resume the alerts, so a faked phone is visible to an owner who is away; the active mode
+  button now also ends a pause.
+- Requests: every yes/no from a client must be a real `true` or `false` (lock, Telegram,
+  schedule, presence, timelapse, mirror, zoom reset, tamper and report switches): `"false"`,
+  `0` or a missing `locked` used to be read the wrong way round, for example unlocking evidence.
+  A request with two `Content-Length` headers gets 400.
+- Evidence ledger: a record with an absurd number (`seq` above 10^12) is an unreadable line
+  instead of breaking every later seal; one changed field in a record is one break, also when
+  it is the hash or the number.
+- SECURITY.md: what a faked phone can still do, and that the service account can append
+  records that verify after a restart (the daily report's head hash is the outside check).
+- `tests/test_hold.py`: these behaviours on `picam.py` itself, without a camera;
+  `tests/stubs/`: stand-ins for Picamera2 and libcamera, so the camera-free tests also run on
+  a PC.
+
+## 2.2.2 (2026-11-12)
 
 Fixes from the independent review of the 2.2 security changes, and preparation for a public
 repository.

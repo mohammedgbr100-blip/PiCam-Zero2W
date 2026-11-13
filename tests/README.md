@@ -13,6 +13,16 @@ crossings and counters, tamper, loiter, lights, heatmap, event index, report),
 `evidence.py` (hash chain, tamper detection, locks). Uses a temporary folder.
 
 ```bash
+python3 tests/test_hold.py
+```
+
+`picam.py` itself, imported with a throwaway config and data folder and with camera start/stop
+and Telegram replaced by fakes (no camera is opened; on a PC without Picamera2 small stand-ins
+are used): the owner's explicit OFF holds the camera against schedule, presence and
+`boot_camera`, survives a restart, shows in status; the alert-pause message names the device.
+Ends with `ALL HOLD TESTS PASSED`.
+
+```bash
 python3 tests/test_tg.py
 ```
 

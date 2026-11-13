@@ -40,6 +40,13 @@ def _copy(o):
     return json.loads(json.dumps(o))
 
 
+def _flag(value, name):
+    """A yes/no from the page or API: only a real JSON true or false."""
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be true or false")
+    return value
+
+
 def validate(current, patch):
     """Merge a partial config update. Raises ValueError."""
     out = _copy(DEFAULTS)
@@ -81,13 +88,13 @@ def validate(current, patch):
     if isinstance(p.get("tamper"), dict):
         for k in ("moved", "obstructed", "blind"):
             if k in p["tamper"]:
-                out["tamper"][k] = bool(p["tamper"][k])
+                out["tamper"][k] = _flag(p["tamper"][k], "tamper " + k)
     if "lights_log" in p:
-        out["lights_log"] = bool(p["lights_log"])
+        out["lights_log"] = _flag(p["lights_log"], "lights_log")
     if isinstance(p.get("report"), dict):
         r = p["report"]
         if "enabled" in r:
-            out["report"]["enabled"] = bool(r["enabled"])
+            out["report"]["enabled"] = _flag(r["enabled"], "report enabled")
         if "time" in r:
             t = str(r["time"])
             if len(t) != 5 or t[2] != ":" or not (t[:2] + t[3:]).isdigit() or int(t[:2]) > 23 or int(t[3:]) > 59:
