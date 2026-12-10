@@ -289,3 +289,4 @@ echo "server log"
 grep -E "Traceback|Error|ERROR" "$ST/log.txt" | head -10
 grep -c . "$ST/log.txt" | sed 's/^/  log lines: /'
 [ $FAIL = 0 ] && echo "ALL HTTP TESTS PASSED" || echo "SOME HTTP TESTS FAILED"
+exit "$FAIL"
