@@ -1,0 +1,46 @@
+name: Camera-free CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_private:
+        description: "Allow this run to use private repository Actions minutes"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: picam-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    if: github.event.repository.visibility == 'public' || (github.event_name == 'workflow_dispatch' && inputs.run_private)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-numpy python3-pil python3-piexif ffmpeg curl
+      - name: Check Python and shell syntax
+        run: |
+          python3 -m compileall -q app dev tests
+          for file in install.sh system/picamctl system/picam-netmode system/picam-precheck dev/*.sh tests/*.sh; do
+            bash -n "$file"
+          done
+      - name: Check reachable Git history for sensitive material
+        run: python3 tests/audit_history.py
+      - name: Camera-independent unit tests
+        run: python3 tests/test_units.py
+      - name: Privacy hold regression tests
+        run: python3 tests/test_hold.py
+      - name: Simulated Telegram queue tests
+        run: python3 tests/test_tg.py
+      - name: Isolated HTTP staging tests
+        run: bash tests/stage_http.sh
