@@ -1,6 +1,6 @@
 # Tests
 
-Run everything from the repository folder **on the Pi**.
+Run commands from the repository root. Camera-free tests run on Ubuntu CI or a Linux development machine; camera probes and live tests require a separate authorized Pi. CI does not run hardware tests.
 
 ## Safe tests (do not touch the running camera)
 

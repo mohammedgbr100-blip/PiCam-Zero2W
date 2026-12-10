@@ -1,26 +1,34 @@
-# v2.2.3 public-release checklist
+# Public source and release checklist
 
-Status: **candidate, not approved for publication**. No change to repository visibility or to a deployed Raspberry Pi.
+PiCam-Zero2W is public and MIT-licensed. Version 2.2.4 adds opt-in HTTPS. The repository release
+is source-only; it is not a security certification or an installation on a physical camera.
 
-## Evidence reviewed
+## Evidence
 
-- Original main: 093241b6de00fcf077d011755886a8bd29728a80. Nine commits were listed, and both original branches pointed to that commit. Commit author/committer email metadata used noreply addresses.
-- Historical tree inventory: 164 unique blobs, 59 distinct paths. No unexpected file extensions were observed in that inventory. Selected current and historical source/configuration files were screened for common credential patterns; no credential-pattern match was found in that subset. Older unit-test fixtures contain private-range example addresses; review their provenance before publishing. The complete historical content review has NOT been completed.
-- MIT license, font notices and both full OFL texts, Arabic/English documentation, SECURITY.md, and example configuration exist. System dependencies are installed separately; their terms and redistribution implications still need review before distributing any bundled image.
-- The latest original commit records 197 unit, 27 hold, 8 Telegram, and 155 HTTP checks passing on WSL. These are historical claims, not a fresh run.
+- [v2.2.3 audit CI](https://github.com/mohammedgbr100-blip/PiCam-Zero2W/actions/runs/48473219499):
+  unit, hold, Telegram, HTTP and reachable-history pattern checks passed (17 commits, 171
+  unique Git blobs, zero findings).
+- [v2.2.4 HTTPS CI](https://github.com/mohammedgbr100-blip/PiCam-Zero2W/actions/runs/48478855187):
+  all camera-free suites including HTTPS passed after the rejection/connection-close fix.
+- MIT license and font OFL notices, Arabic/English guides, SECURITY.md and sample configuration
+  are present. The automatic history scanner detects common secret patterns and private-data
+  paths, not every possible credential or identifying detail.
+- Older private-range IP addresses in history were found in unit-test fixtures.
+  Commit identity metadata is public on GitHub. No full independent historical/security audit
+  or hardware validation is claimed.
+- Fresh CI on the publication commit is mandatory before the automated version-specific
+  release job runs. Follow [Actions](https://github.com/mohammedgbr100-blip/PiCam-Zero2W/actions)
+  for the exact result.
 
-## New camera-free CI
+## Before deployment or a future release
 
-The workflow checks syntax, screens reachable history, runs the unit, hold, simulated Telegram and isolated HTTP suites on Ubuntu. It does not run install.sh, access hardware, send Telegram messages, or deploy. Automatic execution is limited to public repositories; manually opting in on the private repository may consume Actions minutes. Review the results before merging.
-
-## Remaining security/privacy gates
-
-- Run the history scanner and a maintained secret scanner against all refs; manually review historical content, commit metadata, network identifiers, and any GitHub issues/releases/attachments before publication. Pattern checks cannot establish absence of secrets. Rotate any exposed credentials before publication and sanitize history if needed.
-- Plain HTTP Basic authentication is unsuitable on untrusted networks. Keep the service off the public internet; use a trusted VPN or authenticated HTTPS reverse proxy with localhost_read disabled. Review and test the deployment-specific configuration; do not silently change existing devices.
-- Network-camera RTSP/ONVIF traffic may be unencrypted; use a separate camera network/account. Presence detection is not an authentication factor. Field mode remains experimental and not approved for unattended deployment.
-- Review consent and recording/privacy obligations, installer privilege boundaries, and third-party dependency licenses. Verify no personal images or recordings are distributed.
-- Hardware tests require an authorized, separate Raspberry Pi and test scene. No hardware test or production deployment was performed in this audit.
-
-## Release candidate
-
-Version: v2.2.3 (already in application). Suggested release: source-only, MIT, with existing hardware/platform requirements and security limitations clearly stated. Do not create a tag, publish, merge, or change visibility until the owner reviews the remaining gates and fresh test evidence.
+- Review source/history and dependency terms; rotate any genuinely exposed credentials.
+  Do not bundle real configs, keys, camera output or private files.
+- Follow [HTTPS setup](HTTPS.md). Keep PiCam off the public internet; never ignore certificate
+  verification errors. HTTP remains the compatibility default, and separate RTSP/ONVIF
+  traffic may remain unencrypted. Field mode is experimental.
+- Use a separate authorized Pi and test scene to measure encrypted-stream performance and
+  verify upgrade, rollback, certificate renewal and device trust.
+- Preserve recordings and configuration; do not silently restart or change deployed devices.
+- Releasing a source archive does not license or redistribute the separately installed OS
+  packages or imply that all legal, privacy or security obligations have been reviewed.
