@@ -2472,6 +2472,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def _deny(self, code, msg):
         self.close_connection = True
+        # A TLS client may have sent headers and body in separate records.
+        # Closing with unread body bytes can reset the TCP connection before
+        # the rejection reaches the client. Discard only a small, well-framed
+        # body, never parse or execute it, with a strict time limit.
+        if self.server.tls_context is not None and self.command == "POST":
+            lengths = self.headers.get_all("Content-Length") or []
+            if (not self.headers.get("Transfer-Encoding") and len(lengths) == 1
+                    and re.fullmatch(r"\d{1,5}", lengths[0].strip())
+                    and int(lengths[0]) <= 65536 and not self.headers.get("Expect")):
+                timer = threading.Timer(2, self._head_too_slow)
+                timer.daemon = True
+                timer.start()
+                try:
+                    self.rfile.read(int(lengths[0]))
+                except OSError:
+                    pass
+                finally:
+                    timer.cancel()
         self._send(code, {"error": msg})
         return False
 
@@ -2529,6 +2547,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -3123,11 +3143,13 @@ class Server(ThreadingHTTPServer):
             return super().process_request_thread(request, client_address)
         # Reserve the connection slot before doing a bounded handshake in its worker.
         wrapped = None
+        handshake_ok = False
         try:
             request.settimeout(10)
             wrapped = self.tls_context.wrap_socket(request, server_side=True,
                                                    do_handshake_on_connect=False)
             wrapped.do_handshake()
+            handshake_ok = True
             self.finish_request(wrapped, client_address)
         except OSError:
             pass
@@ -3135,6 +3157,13 @@ class Server(ThreadingHTTPServer):
             self.handle_error(request, client_address)
         finally:
             if wrapped is not None:
+                if handshake_ok:
+                    try:
+                        wrapped.settimeout(0.5)
+                        raw = wrapped.unwrap()
+                        raw.close()
+                    except OSError:
+                        pass
                 wrapped.close()
             self.shutdown_request(request)  # original socket owns the accounting slot
 
