@@ -49,6 +49,7 @@ import secrets
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -68,6 +69,7 @@ import frames
 import intel as intel_mod
 import optics
 import storage
+import tls_transport
 import cam2
 from automation import Automation, norm_mac
 from evidence import Evidence
@@ -82,7 +84,7 @@ from timelapse import Timelapse
 http.client._MAXHEADERS = 40
 http.client._MAXLINE = 8192
 
-VERSION = "2.2.3"
+VERSION = "2.2.4"
 CONFIG_PATH = os.environ.get("PICAM_CONFIG", "/etc/picam/config.json")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -91,6 +93,11 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 # DATA_DIR/settings.json and are changed from the web page.
 DEFAULTS = {
     "port": 9000,
+    "tls_enabled": False,
+    "tls_cert": "",
+    "tls_key": "",
+    "tls_host": "localhost",
+    "tls_ca": "",
     "user": "admin",
     "password": "",
     "data_dir": "/var/lib/picam",
@@ -2684,7 +2691,8 @@ class Handler(BaseHTTPRequestHandler):
             ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             origin = self.headers.get("Origin")
             if (ctype != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site"
-                    or (origin and urlparse(origin).netloc != self.headers.get("Host", ""))):
+                    or (origin and (urlparse(origin).netloc != self.headers.get("Host", "")
+                                     or (self.server.tls_context is not None and urlparse(origin).scheme != "https")))):
                 return self._deny(403, "cross-site or non-JSON request refused")
         path = urlparse(self.path).path
         try:
@@ -3090,7 +3098,8 @@ class Server(ThreadingHTTPServer):
     MAX_CONNECTIONS = 48     # whole server (live views 8, telemetry 6, the rest short requests)
     MAX_PER_CLIENT = 16      # one address; a browser with the HUD open uses about 4-8
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, tls_context=None, **kwargs):
+        self.tls_context = tls_context
         super().__init__(*args, **kwargs)
         self._conn_lock = threading.Lock()
         self._open = {}                          # socket -> client address
@@ -3109,6 +3118,26 @@ class Server(ThreadingHTTPServer):
             log.warning("connection limit reached (%d open, %d from %s): refusing", len(self._open), self._per_ip[ip], ip)
             log_event("SEC", f"connection limit {ip}")
         return not full
+
+    def process_request_thread(self, request, client_address):
+        if self.tls_context is None:
+            return super().process_request_thread(request, client_address)
+        # Reserve the connection slot before doing a bounded handshake in its worker.
+        wrapped = None
+        try:
+            request.settimeout(10)
+            wrapped = self.tls_context.wrap_socket(request, server_side=True,
+                                                   do_handshake_on_connect=False)
+            wrapped.do_handshake()
+            self.finish_request(wrapped, client_address)
+        except OSError:
+            pass
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            if wrapped is not None:
+                wrapped.close()
+            self.shutdown_request(request)  # original socket owns the accounting slot
 
     def shutdown_request(self, request):
         with self._conn_lock:
@@ -3129,6 +3158,11 @@ class Server(ThreadingHTTPServer):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("picamera2").setLevel(logging.WARNING)
+    # Invalid TLS configuration is fatal, never a fallback to plaintext.
+    try:
+        tls_context = tls_transport.server_context(CFG)
+    except (ValueError, OSError) as exc:
+        raise SystemExit("Invalid HTTPS configuration: " + str(exc)) from None
     for d in (REC_DIR, SNAP_DIR, THUMB_DIR):
         os.makedirs(d, exist_ok=True)
     if not CFG.get("password"):
@@ -3184,7 +3218,7 @@ def main():
     threading.Thread(target=housekeeping_loop, daemon=True, name="housekeeping").start()
     CAM2.begin()
 
-    srv = Server(("0.0.0.0", int(CFG["port"])), Handler)
+    srv = Server(("0.0.0.0", int(CFG["port"])), Handler, tls_context=tls_context)
 
     def on_signal(signum, frame):
         log.info("signal %s, shutting down", signum)
@@ -3196,7 +3230,7 @@ def main():
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
-    log.info("PiCam %s listening on port %s", VERSION, CFG["port"])
+    log.info("PiCam %s listening on %s port %s", VERSION, "HTTPS" if tls_context else "HTTP", CFG["port"])
     try:
         srv.serve_forever()
     finally:

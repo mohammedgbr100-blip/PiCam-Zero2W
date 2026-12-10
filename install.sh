@@ -114,6 +114,5 @@ fi
 systemctl daemon-reload
 systemctl enable picam.service >/dev/null 2>&1
 systemctl restart picam.service
-PORT=$(python3 -I -c "import json;print(json.load(open('/etc/picam/config.json')).get('port',9000))")
 echo "installed (service user: $SVC, data: $DATA)"
-echo "open http://$(hostname -I | awk '{print $1}'):$PORT/"
+echo "open $(/usr/local/bin/picamctl url)"

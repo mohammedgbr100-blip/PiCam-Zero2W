@@ -12,12 +12,23 @@
 # Changing commands log in with the web UI account from the config, which only root
 # and the picam service can read; status is allowed from this machine without login.
 CONF=/etc/picam/config.json
+set -o pipefail
 SELF=$(readlink -f "$0")
 # Run from / with isolated Python (-I): under sudo, a python3 -c / python3 - started in a
 # folder other users can write to would import their json.py etc. as root.
 cd / || exit 1
-PORT=$(python3 -I -c "import json;print(json.load(open('$CONF')).get('port',9000))" 2>/dev/null || echo 9000)
-API="http://127.0.0.1:${PORT}"
+# TLS settings live in protected config. Do not send credentials on guessed transport.
+CURL_TLS=(--noproxy '*')
+if [ -r "$CONF" ]; then
+  TRANSPORT=$(python3 -I /opt/picam/tls_transport.py "$CONF") || exit 1
+  mapfile -t ENDPOINT <<< "$TRANSPORT"
+  API="${ENDPOINT[0]}"
+  [ -z "${ENDPOINT[1]:-}" ] || CURL_TLS+=(--connect-to "${ENDPOINT[1]}")
+  [ -z "${ENDPOINT[2]:-}" ] || CURL_TLS+=(--cacert "${ENDPOINT[2]}")
+else
+  # Legacy unauthenticated local status only; no credentials can be read or sent.
+  API="http://127.0.0.1:9000"
+fi
 # The login is handed to curl as a config line on stdin, never as a command-line argument
 # (arguments are visible to every local user in the process list). Control characters are
 # escaped so a password cannot add curl options.
@@ -35,7 +46,7 @@ EOF
 
 post() {
   if [ -z "$CRED" ]; then echo "cannot read $CONF: run with sudo" >&2; exit 1; fi
-  printf '%s\n' "$CRED" | curl -fsS -m 20 -K - -H 'Content-Type: application/json' -d "$2" "$API$1"; echo
+  printf '%s\n' "$CRED" | curl -q "${CURL_TLS[@]}" -fsS -m 20 -K - -H 'Content-Type: application/json' -d "$2" "$API$1" && echo
 }
 
 case "$1" in
@@ -49,7 +60,7 @@ case "$1" in
   zoom)
     case "$2" in reset|"") post /api/ptz '{"reset": true}' ;;
       *) post /api/ptz "{\"zoom\": $2}" ;; esac ;;
-  status|"") curl -fsS -m 10 "$API/api/status" | python3 -I -m json.tool ;;
+  status|"") curl -q "${CURL_TLS[@]}" -fsS -m 10 "$API/api/status" | python3 -I -m json.tool || { echo "status failed; for HTTPS run sudo picamctl status" >&2; exit 1; } ;;
   passwd)
     [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
     IFS= read -r -s -p "New web password: " P1; echo
@@ -112,6 +123,7 @@ os.chown(tmp, st.st_uid, st.st_gid); os.chmod(tmp, st.st_mode & 0o777); os.repla
 EOF
     echo "camera 2 saved: $H (the password is in $CONF, readable by root and the service only)"
     [ -n "$NORESTART" ] || systemctl restart picam ;;
-  url)       echo "http://$(hostname -I | awk '{print $1}'):${PORT}/" ;;
+  url)       if [[ "$API" == https://* ]]; then echo "$API/"
+             else echo "${API/127.0.0.1/$(hostname -I | awk '{print $1}')}/"; fi ;;
   *)         sed -n '2,12p' "$SELF" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

@@ -37,7 +37,7 @@ start
 echo "auth and scopes"
 expect "local status without login"            200 "$(code GET /api/status)"
 has    "old settings file migrated (rot 180)"  '"display_rotation": 180'
-has    "version 2.2.3 reported"                '"version": "2.2.3"'
+has    "version 2.2.4 reported"                '"version": "2.2.4"'
 has    "old settings file gets the standard preview" '"preview": "standard"'
 expect "page needs login"                      401 "$(code GET /)"
 expect "snapshot needs login"                  401 "$(code GET /snapshot.jpg)"
