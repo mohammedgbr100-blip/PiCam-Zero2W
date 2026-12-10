@@ -55,3 +55,4 @@ check("when full, photos give way to texts", sum(1 for x in T.q if x["kind"] == 
 cfg["enabled"] = False
 check("disabled: nothing is queued", T.send_text("no") is False)
 print("TELEGRAM QUEUE TESTS PASSED" if ok else "TELEGRAM QUEUE TESTS FAILED")
+sys.exit(0 if ok else 1)
