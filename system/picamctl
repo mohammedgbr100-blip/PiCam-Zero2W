@@ -60,7 +60,12 @@ case "$1" in
   zoom)
     case "$2" in reset|"") post /api/ptz '{"reset": true}' ;;
       *) post /api/ptz "{\"zoom\": $2}" ;; esac ;;
-  status|"") curl -q "${CURL_TLS[@]}" -fsS -m 10 "$API/api/status" | python3 -I -m json.tool || { echo "status failed; for HTTPS run sudo picamctl status" >&2; exit 1; } ;;
+  status|"")
+    if [[ "$API" == https://* ]] && [ -n "$CRED" ]; then
+      printf '%s\n' "$CRED" | curl -q "${CURL_TLS[@]}" -fsS -m 10 -K - "$API/api/status" | python3 -I -m json.tool
+    else
+      curl -q "${CURL_TLS[@]}" -fsS -m 10 "$API/api/status" | python3 -I -m json.tool
+    fi || { echo "status failed; for HTTPS run sudo picamctl status" >&2; exit 1; } ;;
   passwd)
     [ "$(id -u)" -eq 0 ] || { echo "run with sudo" >&2; exit 1; }
     IFS= read -r -s -p "New web password: " P1; echo

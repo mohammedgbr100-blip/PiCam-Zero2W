@@ -41,7 +41,7 @@ existing settings. Add these keys together (example names/paths, replace with yo
 or use a certificate with the fixed IP SAN. `tls_ca` is used by the CLI; leave it empty if
 the issuer is in the system trust store. `localhost_read: false` is recommended, especially
 behind a proxy. It requires authentication for metadata too; use the web UI or an authenticated
-client for status. The service checks the certificate/key at startup and does not fall back
+client (including sudo picamctl status over HTTPS) for status. The service checks the certificate/key at startup and does not fall back
 to HTTP if loading fails. Ensure the key is usable without a password prompt.
 
 ```bash
@@ -53,8 +53,8 @@ sudo picamctl url
 Open the reported HTTPS URL using the trusted certificate. Verify the browser shows a valid
 certificate before entering credentials. The local control CLI connects to loopback with
 the configured certificate hostname and validates the issuing CA. Use sudo for commands on
-HTTPS installations because the configuration is protected; unauthenticated status will fail
-when localhost_read is disabled. The development HTTP login proxy is not available under TLS.
+HTTPS installations because the configuration is protected; sudo picamctl status authenticates
+and verifies the certificate. Unauthenticated status is refused when localhost_read is disabled. The development HTTP login proxy is not available under TLS.
 
 ## Rollback and limitations
 
