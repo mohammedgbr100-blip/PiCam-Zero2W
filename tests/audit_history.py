@@ -39,7 +39,11 @@ for commit in commits:
         if path == "tests/audit_history.py":
             continue
         for rule, pattern in rules.items():
-            if re.search(pattern, data):
+            candidate = data
+            if rule == "literal camera credentials" and path == "app/cam2.py":
+                # Exact documented placeholder, not a general credentials exception.
+                candidate = candidate.replace(b'"""rtsp://user:password@host:port/stream; secret=False leaves the login out (for showing)."""', b'')
+            if re.search(pattern, candidate):
                 findings.add((commit[:12], path, rule))
 for commit, path, rule in sorted(findings):
     print(f"REVIEW {commit} {path!r}: {rule}")
