@@ -1,12 +1,12 @@
 # Changelog
 
-## 2.2.4 (unreleased)
+## 2.2.4 (2026-12-10)
 
 - Optional native HTTPS with TLS 1.2/1.3, certificate verification in local CLI, no plaintext listener when enabled, bounded handshakes and scheme-aware origin checks.
 - Camera-free HTTPS regression tests; existing HTTP configurations remain compatible.
 - Certificate provisioning and hardware deployment are operator-controlled; see docs/HTTPS.md.
 
-## 2.2.3 (not released yet)
+## 2.2.3 (previous public source snapshot, no standalone release)
 
 **Security / privacy**
 - An explicit OFF holds the camera off. Switching the camera off by hand (page, `picamctl off`,

@@ -98,7 +98,7 @@ The first run creates the `picam` service account, `/etc/picam/config.json` and
 password; change it with `sudo picamctl passwd`). Open `http://<pi-address>:9000/` in a browser
 on the same network. `hostname -I` on the Pi shows its address.
 
-To update later: `git pull` and `sudo ./install.sh` again. Your config, settings and recordings stay.
+To update later: `git pull` and `sudo ./install.sh` again. Your config, settings and recordings stay. Back up the configuration first and plan a brief service restart. For HTTPS, follow [the certificate setup guide](docs/HTTPS.md); installing the update alone does not enable TLS.
 
 To remove PiCam (recordings in `/var/lib/picam` are kept unless you delete them yourself):
 
@@ -136,7 +136,8 @@ Service logs: `journalctl -u picam -f`
 
 ```
 app/                 the program, copied to /opt/picam
-  picam.py           main service: camera, recording, HTTP server and API
+  picam.py           main service: camera, recording, HTTP(S) server and API
+  tls_transport.py   TLS context and verified local client connection settings
   optics.py          sensor modes, presets, imaging controls, zoom maths
   intel.py           tripwires, tamper, loitering, heatmap, event index, daily report
   evidence.py        SHA-256 hash chain and evidence locks

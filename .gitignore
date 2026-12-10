@@ -52,6 +52,12 @@ config.json
 *.env
 *.pem
 *.key
+*.crt
+*.cer
+*.csr
+*.der
+*.srl
+/tls/
 *.p12
 *.pfx
 *.kdbx

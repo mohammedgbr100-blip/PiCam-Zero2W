@@ -34,19 +34,22 @@ but check `git status` before every commit anyway.
 
 ## Tests
 
-All tests run **on the Pi** (they need Picamera2, numpy, PIL). See [tests/README.md](tests/README.md).
+Camera-free tests run in GitHub Actions or locally on Linux with numpy, Pillow, piexif, ffmpeg, curl and OpenSSL. Hardware probes and live tests require an authorized test Pi. See [tests/README.md](tests/README.md).
 
 | Test | Touches the live camera? | When |
 |---|---|---|
 | `python3 tests/test_units.py` | no | every change to optics, intel, evidence |
 | `python3 tests/test_tg.py` | no (fake network) | changes to tg.py |
+| `python3 tests/test_hold.py` | no (camera stubs) | privacy and automation changes |
+| `python3 tests/test_https.py` | no (temporary certificates and camera stubs) | TLS or API changes |
+| `python3 tests/audit_history.py` | no | before publishing source |
 | `bash tests/stage_http.sh` | no: own copy on port 9100, temporary data, camera never started | every change to picam.py or the API |
 | `bash tests/live_optics.sh` | **yes** (zoom, mirror, imaging) | changes to zoom or imaging |
 | `bash tests/live_presets.sh` | **yes** (every mode, short recording) | changes to presets or fps limits |
 
-The live tests change the running camera's settings for a few minutes and put them back at the end.
+Live tests change camera settings and may interrupt recording. Read their postconditions and restore the original configuration explicitly; use a separate test device.
 
-To try the web page without typing the password into a test browser, see `dev/authproxy.py`.
+The development proxy `dev/authproxy.py` is HTTP-only; never use it on untrusted networks. For HTTPS, use a verified certificate and the normal authenticated interface.
 
 ## Rules the code follows
 
@@ -79,5 +82,6 @@ To try the web page without typing the password into a test browser, see `dev/au
 
 1. Bump `VERSION` in `app/picam.py`.
 2. Add an entry to [CHANGELOG.md](CHANGELOG.md).
-3. Run the unit and HTTP tests on the Pi.
-4. Tag: `git tag v2.1 && git push --tags`.
+3. Require green camera-free CI on the exact release commit; test hardware separately before claiming device compatibility.
+4. Review privacy, licenses, deployment notes and the [release checklist](docs/PUBLIC-RELEASE-CHECKLIST.md).
+5. Publish a source-only GitHub Release for the reviewed version and commit. Never overwrite an existing release tag. The v2.2.4 publication job is intentionally version-scoped; future releases need a separate reviewed publication change.

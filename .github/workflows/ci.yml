@@ -47,3 +47,52 @@ jobs:
         run: bash tests/stage_http.sh
       - name: Native HTTPS integration tests
         run: python3 tests/test_https.py
+  publish-v2-2-4:
+    # One reviewed source release only; never publish from a PR or a fork.
+    if: github.repository == 'mohammedgbr100-blip/PiCam-Zero2W' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.visibility == 'public'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Publish tested source only
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v2.2.4
+          if ! grep -Fxq 'VERSION = "2.2.4"' app/picam.py; then
+            echo "Version has moved; publication requires a separate review."
+            exit 0
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; leaving it unchanged."
+            exit 0
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "PiCam-Zero2W v2.2.4" --notes-file docs/releases/v2.2.4.md --latest
+          echo "published=true" >> "$GITHUB_OUTPUT"
+      - name: Prune only explicitly named fully merged branches
+        if: steps.release.outputs.published == 'true'
+        run: |
+          set -euo pipefail
+          for branch in audit/public-release-v2.2.3 feature/native-https-v2.2.4 fix/public-release-blockers maintenance/finalize-v2.2.4; do
+            ref="refs/heads/$branch"
+            sha="$(git ls-remote --heads origin "$ref" | awk '{print $1}')"
+            [ -n "$sha" ] || continue
+            git fetch --no-tags origin "$ref"
+            if git merge-base --is-ancestor "$sha" "$GITHUB_SHA"; then
+              git push --force-with-lease="$ref:$sha" origin ":$ref"
+            else
+              echo "Preserving unmerged branch: $branch"
+            fi
+          done
