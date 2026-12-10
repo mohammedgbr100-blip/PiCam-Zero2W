@@ -11,9 +11,12 @@ PiCam is meant for a home or small-office network that you control. It protects 
 and the camera against other devices on that network and against web pages in your browser;
 it does not try to resist someone who already has root on the Pi.
 
-- The web server speaks **plain HTTP** with one account (Basic auth). Anyone who can watch the
-  Wi-Fi traffic can read the login and the pictures. Do not expose port 9000 to the internet;
-  use a VPN (for example WireGuard or Tailscale) to watch from outside.
+- By default the web server speaks **plain HTTP** with one account (Basic auth). Anyone who can
+  watch unencrypted network traffic can read the login and pictures. Native HTTPS is available
+  from 2.2.4 with a certificate trusted by clients ([setup](docs/HTTPS.md)); when enabled,
+  the configured port accepts TLS only (minimum TLS 1.2), and invalid TLS configuration is fatal.
+  It does not encrypt the separate RTSP/ONVIF camera connection. Do not expose port 9000 to the
+  internet; use a VPN (for example WireGuard or Tailscale) to watch from outside.
 - Do not put a reverse proxy (`tailscale serve`, nginx, an SSH port forward) on the Pi in front
   of PiCam without setting `"localhost_read": false`: through a proxy every visitor looks like a
   program on the Pi.

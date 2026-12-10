@@ -21,7 +21,12 @@ The config can also be loaded from another path with the `PICAM_CONFIG` environm
 
 | Key | Default | Meaning |
 |---|---|---|
-| `port` | `9000` | HTTP port |
+| `port` | `9000` | HTTP or HTTPS port (only one protocol per listener) |
+| `tls_enabled` | `false` | Enable native HTTPS; invalid certificates prevent startup |
+| `tls_cert` | `""` | Absolute PEM server certificate/full-chain path |
+| `tls_key` | `""` | Absolute PEM private-key path, readable by service only |
+| `tls_host` | `"localhost"` | DNS name or IPv4 address in certificate SAN, used by local CLI |
+| `tls_ca` | `""` | Absolute CA certificate path for local CLI; empty uses system trust store |
 | `user` | `"admin"` | web login name |
 | `password` | `""` | web password. Empty = nobody can log in (the page and every action are refused); programs on the Pi can still read metadata (`localhost_read`) and API tokens keep their scopes. install.sh sets a random one. Change with `sudo picamctl passwd` |
 | `localhost_read` | `true` | programs on the Pi may read status and other metadata without logging in; `false`: they must log in like everyone. Never more than metadata (before 2.2 a missing key meant full trust; install.sh now writes the key). |

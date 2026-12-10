@@ -17,6 +17,8 @@ import threading
 conf, listen, target = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 with open(conf) as f:
     c = json.load(f)
+if c.get("tls_enabled", False):
+    raise SystemExit("HTTP development proxy is disabled for HTTPS; use verified HTTPS directly.")
 AUTH = b"Authorization: Basic " + base64.b64encode(
     (c.get("user", "admin") + ":" + c.get("password", "")).encode()) + b"\r\n"
 del c

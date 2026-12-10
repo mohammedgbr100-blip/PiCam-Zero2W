@@ -1,6 +1,6 @@
 # HTTP API
 
-Base URL: `http://<pi>:9000`. Requests and answers are JSON unless noted. Errors come back as
+Base URL: `http://<pi>:9000` or `https://<certificate-host>:9000` when native TLS is enabled (see [HTTPS](HTTPS.md)). Requests and answers are JSON unless noted. Errors come back as
 `{"error": "text"}` with a 4xx/5xx status. All routes are in `Handler.do_GET` / `do_POST` in
 [app/picam.py](../app/picam.py).
 

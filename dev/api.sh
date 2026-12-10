@@ -8,7 +8,12 @@ M=$1; P=$2; shift 2
 BODY="{}"
 if [ "$M" != GET ] && [ $# -gt 0 ]; then BODY=$1; shift; fi
 # isolated Python from /: nothing in the current folder is imported as root
-PORT=$(cd / && sudo python3 -I -c "import json;print(json.load(open('/etc/picam/config.json')).get('port',9000))")
+TRANSPORT=$(cd / && sudo python3 -I /opt/picam/tls_transport.py /etc/picam/config.json) || exit 1
+mapfile -t ENDPOINT <<< "$TRANSPORT"
+API="${ENDPOINT[0]}"
+CURL_TLS=(--noproxy '*')
+[ -z "${ENDPOINT[1]:-}" ] || CURL_TLS+=(--connect-to "${ENDPOINT[1]}")
+[ -z "${ENDPOINT[2]:-}" ] || CURL_TLS+=(--cacert "${ENDPOINT[2]}")
 CONF=$(cd / && sudo python3 -I - <<'EOF'
 import json
 c = json.load(open('/etc/picam/config.json'))
@@ -19,9 +24,9 @@ def esc(s):
     return s
 print('user = "%s:%s"' % (esc(c.get('user', 'admin')), esc(c.get('password', ''))))
 EOF
-)
+) || exit 1
 if [ "$M" = GET ]; then
-  printf '%s\n' "$CONF" | curl -s -m "${T:-40}" -K - "$@" "http://127.0.0.1:$PORT$P"
+  printf '%s\n' "$CONF" | curl -q "${CURL_TLS[@]}" -s -m "${T:-40}" -K - "$@" "$API$P"
 else
-  printf '%s\n' "$CONF" | curl -s -m "${T:-40}" -K - -H 'Content-Type: application/json' -d "$BODY" "$@" "http://127.0.0.1:$PORT$P"
+  printf '%s\n' "$CONF" | curl -q "${CURL_TLS[@]}" -s -m "${T:-40}" -K - -H 'Content-Type: application/json' -d "$BODY" "$@" "$API$P"
 fi

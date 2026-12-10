@@ -164,6 +164,7 @@ install.sh           installer and updater
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the parts fit together, threads, data files
 - [docs/API.md](docs/API.md): every HTTP endpoint and who may call it
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every config key
+- [docs/HTTPS.md](docs/HTTPS.md): native HTTPS and certificate setup
 - [docs/CAMERA-NOTES.md](docs/CAMERA-NOTES.md): sensor quirks and measured numbers (read before touching rotation)
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): common problems
 - [docs/FIELD-MODE.md](docs/FIELD-MODE.md): EXPERIMENTAL design for using the Pi without a router
@@ -193,7 +194,8 @@ install.sh           installer and updater
 - After 8 wrong passwords in 5 minutes an address is refused until those attempts are 5 minutes old;
   cross-site requests are refused.
 - At most 48 connections (16 per address); a request head must arrive within 15 s.
-- The connection is plain HTTP. Keep the camera on your own network or behind a VPN;
+- Native HTTPS (TLS 1.2/1.3) is available with a trusted certificate; see [HTTPS setup](docs/HTTPS.md).
+  HTTP remains the default for existing deployments. Keep the camera on your own network or VPN;
   do not forward port 9000 to the internet.
 
 See [SECURITY.md](SECURITY.md) to report a problem.

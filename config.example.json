@@ -1,5 +1,10 @@
 {
   "port": 9000,
+  "tls_enabled": false,
+  "tls_cert": "",
+  "tls_key": "",
+  "tls_host": "localhost",
+  "tls_ca": "",
   "user": "admin",
   "password": "change-me",
   "data_dir": "/var/lib/picam",
