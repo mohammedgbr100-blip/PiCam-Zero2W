@@ -45,3 +45,5 @@ jobs:
         run: python3 tests/test_tg.py
       - name: Isolated HTTP staging tests
         run: bash tests/stage_http.sh
+      - name: Native HTTPS integration tests
+        run: python3 tests/test_https.py

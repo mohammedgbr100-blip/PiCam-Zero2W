@@ -103,3 +103,7 @@ bash tests/live_presets.sh
 Every sensor mode: measured fps, CPU share of the service, temperature, throttle flags, plus
 an 8-second recording in the 5 MP readout mode. Ends on 1920x1080 @10 fps, recording off.
 It leaves that short test clip in the archive. Stop if `throttled` is not `0x0`.
+
+## Native HTTPS (camera-free)
+
+`python3 tests/test_https.py` uses temporary OpenSSL certificates, a separate port and camera stubs. It checks certificate verification, hostname validation, authentication, origin checks, plaintext rejection, and concurrent handshakes. No production configuration is read or changed.
